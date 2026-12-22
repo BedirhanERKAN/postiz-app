@@ -14,6 +14,7 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { createElement } = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+const sharp = require('sharp');
 const { SWRConfig } = require('swr');
 
 const output = process.env.H724_TEST_BUILD;
@@ -29,11 +30,10 @@ const linux = process.platform === 'linux';
 const token = 'a'.repeat(64);
 const image = fixtures.get('harness724:pixel.png').bytes;
 const video = fixtures.get('harness724:clip.mp4').bytes;
-const jpeg = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), Buffer.alloc(300 * 1024, 7)]);
 const revision = '2026-01-01T00:00:00.000Z';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const admin = { 'x-fixture-user': 'owner' };
-let gateway, app, url, draft, calls, reply, childEnvironments, directory, file;
+let jpeg, gateway, app, url, draft, calls, reply, childEnvironments, directory, file;
 
 // Reply shapes follow Harness server/bridge.mjs and extension/background.js.
 const target = args => ({ profile: args.profile, browserName: args.profile, browserId: 'browser-' + args.profile, connectionId: 'connection-1' });
@@ -46,6 +46,8 @@ const synthetic = {
 const refuse = code => () => { throw Object.assign(new Error('page text must not leak'), { code }); };
 
 before(async () => {
+  jpeg = await sharp({ create: { width: 600, height: 600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } } })
+    .jpeg({ quality: 95 }).toBuffer();
   gateway = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -139,6 +141,9 @@ const run = (files, change = {}) => onMac(() => fetch(url + '/draft-a', {
   method: 'POST', headers: { ...admin, 'content-type': 'application/json' },
   body: JSON.stringify({ profile: 'İş', revision, files, ...change }),
 }));
+const reset = reviewed => onMac(() => fetch(url + '/draft-a/reset', {
+  method: 'POST', headers: { ...admin, 'content-type': 'application/json' }, body: JSON.stringify({ reviewed }),
+}));
 const actions = () => calls.filter(call => call.method !== 'health');
 const kept = () => readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.mp4'));
 
@@ -218,6 +223,8 @@ test('selected bytes reach a native handoff once, in order and never marked veri
   assert.deepEqual((await (await get('/draft-a')).json()).run, result);
   assert.equal((await run(files, { profile: 'Proje A' })).status, 409);
   assert.equal((await send(video, 'video/mp4')).status, 409);
+  assert.equal(result.resettable, false);
+  assert.equal((await reset('NATIVE_FILE_REQUIRED')).status, 409);
   assert.equal(calls.length, count);
 
   const rehearsal = ledger(file);
@@ -244,6 +251,9 @@ test('transfer rejects wrong digests, sizes, types, encodings and tenants', asyn
     ['type', image, 'video/mp4'],
     ['unsupported', image, 'image/svg+xml'],
     ['prototype', image, 'constructor'],
+    ['header only', Buffer.concat([image.subarray(0, 8), Buffer.alloc(64)]), 'image/png'],
+    ['cut image', jpeg.subarray(0, -5000), 'image/jpeg'],
+    ['cut video', video.subarray(0, -1), 'video/mp4'],
     ['encoding', image, 'image/png', {}, { 'content-type': 'text/plain' }],
   ]) assert.equal((await send(bytes, type, change, headers)).status, 400, name);
   assert.equal((await send(image, 'image/png', {}, { 'x-fixture-org': 'tenant-b' })).status, 404);
@@ -326,8 +336,13 @@ test('site rules, uncertain tabs and mismatched tabs fail closed without a retry
     const first = await (await run(files)).json();
     assert.deepEqual([first.run.status, first.run.reason], [status, reason], name);
     assert.equal(JSON.stringify(first).includes('must not leak'), false);
+    assert.deepEqual(first.run.files, [], name);
     assert.deepEqual(await (await run(files)).json(), first, name);
     assert.equal(calls.filter(call => call.method === 'new_tab').length, 1, name);
+    // Only outcomes recorded before the files were handed over can be reset.
+    assert.equal(first.run.resettable, status === 'HANDOFF', name);
+    assert.equal((await reset(reason)).status, status === 'HANDOFF' ? 201 : 409, name);
+    assert.equal((await (await get('/draft-a')).json()).run === null, status === 'HANDOFF', name);
   }
 });
 

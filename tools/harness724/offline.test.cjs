@@ -45,7 +45,11 @@ test('real MCP schemas, exact profile switch, concurrent reservation and durable
       assert.equal(switched.reason, 'PROVIDER_UPLOAD_UNAVAILABLE');
       assert.equal(switched.received, 0);
 
-      const pending = first.run(job, call, () => { throw new Error('simulated response loss'); });
+      let reserved;
+      const started = new Promise(resolve => { reserved = resolve; });
+      const pending = first.run(job, (...args) => { reserved(); return call(...args); },
+        () => { throw new Error('simulated response loss'); });
+      await started;
       const duplicate = await second.run(job, () => assert.fail('duplicate dispatched'));
       assert.equal(duplicate.status, 'REVIEW');
       assert.equal((await pending).status, 'REVIEW');

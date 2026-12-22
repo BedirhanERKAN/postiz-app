@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { constants, lstatSync } from 'node:fs';
 import { mkdir, open, readdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { digest, keyFor, openDatabase, ownedTab, profiles, receive, rehearsalLimits } from './workflow';
+import { validateMedia } from './media';
+import { archived, digest, keyFor, openDatabase, ownedTab, profiles, receive, rehearsalLimits } from './workflow';
 import type { Limits, Mcp, Media } from './workflow';
 
 // The only pages this workflow opens, and the media each one takes.
@@ -27,6 +28,8 @@ export const localLimits: Limits = {
 // Counts every file kept for a draft, including interrupted transfers.
 const maxKept = 20;
 const extensions: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'video/mp4': 'mp4' };
+// Outcomes recorded before the operator was given any file to post.
+const beforeHandoff = ['SITE_POLICY_DENIED', 'TAB_UNVERIFIED'];
 const policyCodes = ['DOMAIN_DENIED', 'READ_ONLY', 'PROFILE_DISABLED'];
 
 export type LocalJob = {
@@ -86,10 +89,18 @@ export function handoffs(file: string, directory: string) {
       } finally {
         await target.close();
       }
-      // The name appears only once the digest matches.
+      await validateMedia(expected.type, part);
+      // The name appears only once the digest and content are valid.
       await rename(part, path);
       db.prepare('INSERT OR IGNORE INTO local_files VALUES (?, ?, ?, ?, ?)')
         .run(key, expected.sha256, expected.type, expected.size, path);
+    },
+    // An uncertain tab, or files already handed over for posting, can never be reset.
+    reset(org: string, draft: string, operator: string, reviewed: string) {
+      const key = keyFor(org, draft);
+      if (!beforeHandoff.includes(reviewed) ||
+        !db.prepare("UPDATE local_runs SET key = ? WHERE key = ? AND status = 'HANDOFF' AND reason = ?")
+          .run(archived(key, operator), key, reviewed).changes) throw new Error('RESET_REFUSED');
     },
     async run(job: LocalJob, call: Mcp) {
       const key = keyFor(job.org, job.draft);
@@ -149,6 +160,7 @@ export function handoffs(file: string, directory: string) {
 export function publicHandoff(run?: LocalRun) {
   if (!run) return null;
   const { status, reason, profile } = run;
-  return { status, reason, profile, files: JSON.parse(run.files) as Staged[],
+  return { status, reason, profile, resettable: beforeHandoff.includes(reason),
+    files: reason === 'NATIVE_FILE_REQUIRED' ? JSON.parse(run.files) as Staged[] : [],
     verification: { account: 'UNVERIFIED', media: 'UNVERIFIED', permalink: 'UNVERIFIED' } as const };
 }

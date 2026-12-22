@@ -43,6 +43,7 @@ function refused(error: unknown): HttpException {
   if (error instanceof HttpException) return error;
   const message = error instanceof Error ? error.message : '';
   if (message === 'DRAFT_ALREADY_RESERVED') return new ConflictException('Draft already reserved for review');
+  if (message === 'RESET_REFUSED') return new ConflictException('This outcome cannot be reset');
   if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT'].includes(message)) {
     return new BadRequestException(message);
   }
@@ -73,7 +74,7 @@ export class Harness724Controller {
     if (!root || !file || !isAbsolute(root) || !isAbsolute(file)) throw new ServiceUnavailableException();
     const directory = process.env.POSTIZ_HARNESS724_HANDOFF;
     if (mode === 'local' && (!directory || !isAbsolute(directory))) throw new ServiceUnavailableException();
-    return { org, root, file, directory: mode === 'local' ? directory : undefined };
+    return { org, user, root, file, directory: mode === 'local' ? directory : undefined };
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -133,6 +134,19 @@ export class Harness724Controller {
     if (directory) throw new NotFoundException();
     await this.draft(org, id);
     return this.withStore(() => ledger(file), store => ({ run: publicRun(store.review(org, id)) }));
+  }
+
+  // The operator names the outcome they reviewed. A different stored outcome is refused.
+  @Post(':id/reset')
+  async reset(@Req() req: Session, @Param('id') id: string, @Body() body: unknown) {
+    const { org, user, file, directory } = await this.scope(req);
+    const { reviewed } = (body ?? {}) as { reviewed?: unknown };
+    if (typeof reviewed !== 'string') throw new BadRequestException('Name the outcome you reviewed');
+    await this.draft(org, id);
+    return this.withStore(() => directory ? handoffs(file, directory) : ledger(file), store => {
+      store.reset(org, id, user, reviewed);
+      return { run: null };
+    });
   }
 
   // The raw bytes of one file the owner picked in the panel.

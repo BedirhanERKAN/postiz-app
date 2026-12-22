@@ -16,6 +16,7 @@ type Run = {
   total?: number;
   permalink?: string;
   profile?: string;
+  resettable: boolean;
   files?: { path: string; type: string; size: number; sha256: string }[];
   verification?: { account: string; media: string; permalink: string };
 };
@@ -63,6 +64,7 @@ export default function Harness724Page() {
   const [draftId, setDraftId] = useState('');
   const [profile, setProfile] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [checked, setChecked] = useState(false);
   const [step, setStep] = useState('');
   const [actionError, setActionError] = useState('');
   const busy = Boolean(step);
@@ -125,6 +127,23 @@ export default function Harness724Page() {
     }
   }
 
+  async function reset() {
+    if (!run || busy) return;
+    setStep('Resetting…');
+    setActionError('');
+    try {
+      const response = await request(path + '/reset', { method: 'POST', body: JSON.stringify({ reviewed: run.reason }) });
+      if (!response.ok) throw new Error('Reset refused');
+      await mutate(null, { revalidate: false });
+    } catch {
+      void mutate();
+      setActionError('The run was not reset. Check the recorded outcome.');
+    } finally {
+      setChecked(false);
+      setStep('');
+    }
+  }
+
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-5 p-6">
       <h1 className="text-2xl font-semibold">Browser Harness 724</h1>
@@ -139,6 +158,7 @@ export default function Harness724Page() {
             onChange={event => {
               setActionError('');
               setFiles([]);
+              setChecked(false);
               setDraftId(event.target.value);
             }}>
             <option value="">{options.drafts.length ? 'Select a draft' : 'No eligible drafts'}</option>
@@ -193,6 +213,14 @@ export default function Harness724Page() {
               Expected channel: {draft?.integration.name} in profile {run.profile}. Account: {run.verification.account}.
               Attached media: {run.verification.media}. Permalink: {run.verification.permalink}.
             </span>}
+            {run.resettable && <div className="flex flex-col items-start gap-2">
+              <label className="flex gap-2">
+                <input type="checkbox" checked={checked} disabled={busy} onChange={event => setChecked(event.target.checked)} />
+                {local ? 'I checked Chrome and nothing from this run was posted.' : 'I reviewed this outcome.'}
+              </label>
+              <button className="rounded border px-3 py-2 disabled:opacity-50" disabled={!checked || busy}
+                onClick={() => void reset()}>Reset this draft</button>
+            </div>}
             {run.permalink && <span className="break-all">{run.permalink}</span>}
           </>}
         </div>

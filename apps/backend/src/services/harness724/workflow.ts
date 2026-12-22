@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { validateMedia } from './media';
 
 export const origin = 'https://harness724.invalid';
 export type Asset = { type: string; bytes: Buffer };
@@ -35,6 +36,9 @@ export const rehearsalLimits: Limits = {
   ]),
 };
 const maxBytes = rehearsalLimits.bytes;
+const chunkBytes = 64 * 1024;
+// Every progress write is a durable commit, so record it once per MiB and at the end.
+const progressBytes = 1024 * 1024;
 
 function validateAsset({ bytes, type }: Asset, limits = rehearsalLimits) {
   if (!limits.types.get(type)?.(bytes) || bytes.length > limits.bytes) throw new Error('MEDIA_INVALID');
@@ -107,6 +111,10 @@ export function openDatabase(file: string) {
   return db;
 }
 
+// A run is reset by moving its row to an archive key, so the record survives and
+// the draft becomes free again. The caller adds the conditions that make it safe.
+export const archived = (key: string, operator: string) => [key, 'reset', new Date().toISOString(), operator].join(':');
+
 export function ledger(file: string) {
   const db = openDatabase(file);
   db.exec(`
@@ -141,6 +149,15 @@ export function ledger(file: string) {
     close: () => db.close(),
     status: (org: string, draft: string) => get(keyFor(org, draft)),
     review,
+    // Only a handoff recorded before any byte moved. REVIEW and verified runs never qualify.
+    reset(org: string, draft: string, operator: string, reviewed: string) {
+      const key = keyFor(org, draft);
+      const { changes } = db.prepare(`
+        UPDATE runs SET key = ? WHERE key = ? AND status = 'HANDOFF' AND reason = ? AND received = 0
+          AND NOT EXISTS (SELECT 1 FROM receipts WHERE receipts.key = runs.key)
+      `).run(archived(key, operator), key, reviewed);
+      if (!changes) throw new Error('RESET_REFUSED');
+    },
     async run(job: Job, call: Mcp, afterReceipt = () => {}) {
       const key = keyFor(job.org, job.draft);
       const media = job.media.map(asset => {
@@ -149,6 +166,7 @@ export function ledger(file: string) {
       });
       const total = media.reduce((sum, item) => sum + item.size, 0);
       if (total > maxBytes || media.length > 10) throw new Error('MEDIA_INVALID');
+      for (const asset of job.media) await validateMedia(asset.type, asset.bytes);
       const fingerprintFor = (account: string, attachments: typeof media) => digest(JSON.stringify([
         job.integration, job.revision, account, job.profile, job.content, attachments, job.handoff,
       ]));
@@ -181,12 +199,15 @@ export function ledger(file: string) {
         for (const [index, item] of media.entries()) {
           const bytes = job.media[index].bytes;
           async function* chunks() {
-            for (let offset = 0; offset < bytes.length; offset += 256) {
-              yield bytes.subarray(offset, offset + 256);
+            for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+              yield bytes.subarray(offset, offset + chunkBytes);
               await new Promise(resolve => setImmediate(resolve));
             }
           }
+          let saved = 0;
           const checked = await receive(chunks(), item, count => {
+            if (count < item.size && count - saved < progressBytes) return;
+            saved = count;
             db.prepare('UPDATE runs SET received = ? WHERE key = ?').run(received + count, key);
           });
           checkedMedia.push(checked);
@@ -211,6 +232,6 @@ export function ledger(file: string) {
 export function publicRun(run?: Run) {
   if (!run) return null;
   const { status, reason, received, total } = run;
-  return { status, reason, received, total,
+  return { status, reason, received, total, resettable: status === 'HANDOFF' && received === 0,
     permalink: status === 'VERIFIED_SYNTHETIC' ? origin + '/posts/' + run.post : undefined };
 }

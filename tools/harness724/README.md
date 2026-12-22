@@ -43,8 +43,17 @@ descriptors. Supported fixture descriptors are
 `[{"path":"harness724:clip.mp4"}]`. TikTok rehearsal requires a single MP4.
 Instagram rehearsal requires one to ten items. A draft without media goes to
 human handoff. The local receiver checks the type signature, declared byte count, SHA-256 digest and
-20 MiB combined limit. It does not decode media. Unknown paths require human
+20 MiB combined limit. Unknown paths require human
 handoff. The backend does not open draft URLs or filesystem media paths.
+
+Media is checked past its signature before a draft is reserved. PNG and JPEG
+files are decoded in full. MP4 files need complete boxes, one index, and a video
+track whose chunks all point into media data. Fragmented MP4 is refused. Video
+frames are not decoded, so a file with damaged frames can still pass.
+
+Transfer progress is committed to the ledger once per MiB and at the end of each
+file. On the development machine a 512 KiB rehearsal took 95.6 s with the earlier
+256-byte commits and about 0.08 s now. A 20,000 KiB rehearsal took 0.43 s.
 
 ## Evidence and operator handoff
 
@@ -128,7 +137,7 @@ they are the same media as in the Postiz draft.
 
 ### Reservations and retained files
 
-A local run is never repeated. If the tab call fails after the reservation, the
+A local run is never repeated automatically. If the tab call fails after the reservation, the
 result stays `TAB_OUTCOME_UNCERTAIN` and the owner checks Chrome. Posting by hand
 does not update the Postiz draft, so the owner must make sure it is not also scheduled.
 
@@ -136,11 +145,27 @@ Postiz never deletes staged media. Each draft has its own folder, limited to 20
 files including interrupted `.part` files. Remove folders by hand after
 posting. The same picture cannot be staged twice in one draft.
 
+## Resetting a handoff
+
+`Reset this draft` frees a draft after an operator has reviewed its outcome and
+ticked the confirmation. The request names the reviewed outcome and is refused
+if the stored one differs. The old row stays in the ledger under an archive key
+with the time and operator id.
+
+| Mode | Can be reset | Never reset |
+| --- | --- | --- |
+| Offline | `HANDOFF` with no bytes transferred and no receipt | `REVIEW`, `VERIFIED_SYNTHETIC` |
+| Local | `SITE_POLICY_DENIED`, `TAB_UNVERIFIED` | `TAB_OUTCOME_UNCERTAIN`, `NATIVE_FILE_REQUIRED` |
+
+`NATIVE_FILE_REQUIRED` is excluded because the operator already has the files and
+may have posted them. File paths appear only for that outcome.
+
 ## Offline verification
 
 ```sh
 pnpm exec tsc -p tools/harness724/tsconfig.json --noEmit
 bash tools/harness724/test-offline.sh
+bash tools/harness724/qa/run.sh
 node tools/harness724/contract.mjs "$POSTIZ_HARNESS724_SCHEMA_ROOT"
 git log --oneline a8de3e4..HEAD
 ```
@@ -153,6 +178,9 @@ does not exercise the full Postiz sign-in flow or a PostgreSQL instance. The
 local suite starts the real Harness stdio client against a synthetic loopback
 gateway with an isolated home directory, and simulates only the macOS check. The
 runner leaves temporary build and ledger files in the OS temporary directory.
+
+`qa/` is an independent suite. It blocks non-loopback connections and covers
+process races, a killed transfer, tenant isolation, damaged media and resets.
 
 The branch starts at `a8de3e4`. Commit `f71a4c3` adds the authenticated
 backend, MCP workflow, ledger and initial offline tests. The following
