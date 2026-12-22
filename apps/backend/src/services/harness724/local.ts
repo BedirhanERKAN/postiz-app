@@ -30,7 +30,7 @@ const maxKept = 20;
 const extensions: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'video/mp4': 'mp4' };
 // Outcomes recorded before the operator was given any file to post.
 const beforeHandoff = ['SITE_POLICY_DENIED', 'TAB_UNVERIFIED'];
-const policyCodes = ['DOMAIN_DENIED', 'READ_ONLY', 'PROFILE_DISABLED'];
+export const policyCodes = ['DOMAIN_DENIED', 'READ_ONLY', 'PROFILE_DISABLED'];
 
 export type LocalJob = {
   org: string; draft: string; integration: string; revision: string; provider: string;

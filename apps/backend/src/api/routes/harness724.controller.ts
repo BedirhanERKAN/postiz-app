@@ -6,21 +6,25 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
+import { discover, socialSites } from '../../services/harness724/discovery';
 import { fixtures } from '../../services/harness724/fixtures';
 import { handoffs, publicHandoff, siteAccepts, sites } from '../../services/harness724/local';
+import { inventory } from '../../services/harness724/inventory';
 import { withLocalHarness, withMacHarness, accounts } from '../../services/harness724/mcp';
 import { ledger, profiles, publicRun } from '../../services/harness724/workflow';
 import type { Asset } from '../../services/harness724/workflow';
 
 type Session = Request & { org?: { id: string }; user?: { id: string } };
 
-function eligible(org: string): Prisma.PostWhereInput {
+const socialProviders = [...socialSites.values()].flatMap(site => site.providers);
+
+function eligible(org: string, providers = [...sites.keys()]): Prisma.PostWhereInput {
   return {
     organizationId: org, state: 'DRAFT', deletedAt: null, parentPostId: null,
     releaseId: null, releaseURL: null, publishedAt: null, submittedForOrderId: null,
     childrenPost: { none: { deletedAt: null } },
     integration: { is: { organizationId: org, disabled: false, deletedAt: null,
-      inBetweenSteps: false, providerIdentifier: { in: [...sites.keys()] } } },
+      inBetweenSteps: false, providerIdentifier: { in: providers } } },
   };
 }
 
@@ -47,6 +51,10 @@ function refused(error: unknown): HttpException {
   if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT'].includes(message)) {
     return new BadRequestException(message);
   }
+  if (['PROFILE_NOT_LISTED', 'BRAND_INVALID'].includes(message)) return new BadRequestException(message);
+  if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN'].includes(message)) return new NotFoundException(message);
+  if (['REFRESH_RUNNING', 'ALIAS_IN_USE', 'TARGET_STALE', 'TARGET_HAS_BRAND', 'AMBIGUOUS_TARGET', 'TARGET_UNCONFIRMED',
+    'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH'].includes(message)) return new ConflictException(message);
   return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
@@ -116,6 +124,90 @@ export class Harness724Controller {
     } catch {
       throw new ServiceUnavailableException('Harness MCP schemas unavailable');
     }
+  }
+
+  private async inventoryView(org: string, file: string) {
+    const drafts = await this.db.post.findMany({
+      where: eligible(org, socialProviders), take: 100, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, updatedAt: true,
+        integration: { select: { name: true, providerIdentifier: true, internalId: true, profile: true } } },
+    });
+    return this.withStore(() => inventory(file), store => ({
+      ...store.view(org, drafts.map(({ id, updatedAt, integration }) => ({ id, revision: updatedAt.toISOString(),
+        provider: integration.providerIdentifier, internalId: integration.internalId, handle: integration.profile }))),
+      platforms: [...socialSites.keys()],
+      drafts: drafts.map(({ id, updatedAt, integration }) => ({ id, updatedAt, name: integration.name,
+        platform: [...socialSites].find(([, site]) => site.providers.includes(integration.providerIdentifier))?.[0] })),
+    }));
+  }
+
+  // These routes come before ':id' so that 'inventory' is never read as a draft id.
+  @Get('inventory')
+  @Header('Cache-Control', 'no-store')
+  async inventory(@Req() req: Session) {
+    const { org, file } = await this.scope(req);
+    return this.inventoryView(org, file);
+  }
+
+  // Reads one platform in one exact profile, so the panel can show progress.
+  @Post('inventory/refresh')
+  async refresh(@Req() req: Session, @Body() body: unknown) {
+    const { org, root, file, directory } = await this.scope(req);
+    const { profile, platform } = (body ?? {}) as { profile?: unknown; platform?: unknown };
+    if (typeof profile !== 'string' || !profile || profile.length > 60 || typeof platform !== 'string' || !socialSites.has(platform)) {
+      throw new BadRequestException('Select an exact profile and platform');
+    }
+    await this.withStore(() => inventory(file), async store => {
+      const token = store.begin(org, profile, platform);
+      try {
+        const reading = await (directory ? withMacHarness : withLocalHarness)(root, call => discover(platform, profile, call));
+        store.save(org, profile, platform, token, reading);
+      } finally {
+        store.release(token);
+      }
+    });
+    return this.inventoryView(org, file);
+  }
+
+  @Post('inventory/brands')
+  async brand(@Req() req: Session, @Body() body: unknown) {
+    const { org, file } = await this.scope(req);
+    const { name, aliases = [] } = (body ?? {}) as { name?: unknown; aliases?: unknown };
+    if (typeof name !== 'string' || !Array.isArray(aliases) || aliases.some(item => typeof item !== 'string')) {
+      throw new BadRequestException('BRAND_INVALID');
+    }
+    await this.withStore(() => inventory(file), store => store.addBrand(org, name, aliases));
+    return this.inventoryView(org, file);
+  }
+
+  // Suggestions are never applied on their own. An operator decides each one.
+  @Post('inventory/decide')
+  async decide(@Req() req: Session, @Body() body: unknown) {
+    const { org, user, file } = await this.scope(req);
+    const { key, brand, decision, checked } = (body ?? {}) as Record<string, unknown>;
+    if (typeof key !== 'string' || typeof brand !== 'string' || (decision !== 'confirm' && decision !== 'reject')) {
+      throw new BadRequestException('Select a target, a brand and a decision');
+    }
+    await this.withStore(() => inventory(file), store => decision === 'confirm'
+      ? store.confirm(org, key, brand, user, checked === true) : store.reject(org, key, brand, user));
+    return this.inventoryView(org, file);
+  }
+
+  // Saves the intended target of a draft. It opens no page and sends nothing.
+  @Post(':id/target')
+  async target(@Req() req: Session, @Param('id') id: string, @Body() body: unknown) {
+    const { org, user, file } = await this.scope(req);
+    const { key, revision } = (body ?? {}) as { key?: unknown; revision?: unknown };
+    if (typeof key !== 'string' || typeof revision !== 'string') throw new BadRequestException('Select a target and draft revision');
+    const draft = await this.db.post.findFirst({
+      where: { ...eligible(org, socialProviders), id },
+      select: { updatedAt: true, integration: { select: { providerIdentifier: true, internalId: true, profile: true } } },
+    });
+    if (!draft) throw new NotFoundException();
+    if (revision !== draft.updatedAt.toISOString()) throw new ConflictException('Draft changed');
+    await this.withStore(() => inventory(file), store => store.associate(org, { id, revision,
+      provider: draft.integration.providerIdentifier, internalId: draft.integration.internalId, handle: draft.integration.profile }, key, user));
+    return this.inventoryView(org, file);
   }
 
   @Get(':id')

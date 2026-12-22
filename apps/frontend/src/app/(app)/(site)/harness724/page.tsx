@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
+import { InventoryComponent } from '@gitroom/frontend/components/harness724/inventory.component';
 
 type Options = {
   mode: 'offline' | 'local';
@@ -225,6 +226,7 @@ export default function Harness724Page() {
           </>}
         </div>
       </section>}
+      {options && <InventoryComponent profiles={options.profiles} />}
     </main>
   );
 }

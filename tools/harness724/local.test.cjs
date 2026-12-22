@@ -56,7 +56,12 @@ before(async () => {
     if (linux) {
       const tasks = `/proc/${process.pid}/task`;
       const children = readdirSync(tasks).flatMap(id => readFileSync(`${tasks}/${id}/children`, 'utf8').split(' ').filter(Boolean));
-      for (const child of children) childEnvironments.push(readFileSync(`/proc/${child}/environ`, 'utf8'));
+      for (const child of children) {
+        try { childEnvironments.push(readFileSync(`/proc/${child}/environ`, 'utf8')); } catch (error) {
+          // Another child can be mid-start or gone. The caller of this request is always readable.
+          if (!['EACCES', 'ENOENT', 'ESRCH'].includes(error.code)) throw error;
+        }
+      }
     }
     let status = 200, body;
     try { body = { ok: true, result: reply[method](params) }; } catch (error) {

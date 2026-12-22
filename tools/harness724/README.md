@@ -145,6 +145,85 @@ Postiz never deletes staged media. Each draft has its own folder, limited to 20
 files including interrupted `.part` files. Remove folders by hand after
 posting. The same picture cannot be staged twice in one draft.
 
+## Managed account inventory
+
+The panel can list the accounts each Chrome profile manages and match them to
+brands across platforms. It works in both modes. Offline mode reads fictional
+pages. Local mode reads the owner's Chrome under every condition listed in
+[Local Mac handoff](#local-mac-handoff). The page recipes have only been tested
+with synthetic pages written for this repository. No live site has been read,
+so expect to adjust headings and links in `discovery.ts` during a pilot.
+
+### What one refresh does
+
+A refresh covers one platform in one exact profile from `browser_health`. It
+opens its own background tab at a fixed address, reads bounded snapshots, and
+closes the tab. It never clicks, types, navigates, switches accounts or follows
+an address found on a page. Every snapshot must carry the same profile, browser
+and connection as the tab, and the expected origin and path. Otherwise its
+contents are dropped.
+
+| Platform | Page | What counts as a target | Stable key |
+| --- | --- | --- | --- |
+| Facebook | `/pages/?category=your_pages` | Page link under "Pages you manage" with page controls below it | Page id, else address name |
+| YouTube | `/channel_switcher` | Channel name with its `@handle` line in the switcher | Channel or `pageid` id, else handle |
+| LinkedIn | `/feed/`, managed pages section only | Link to a page's admin address | Company id, else address name |
+| Instagram | `/` | The site's own `Profile` link | Handle |
+| TikTok | `/` | The site's own `Profile` link | Handle |
+
+English and Turkish headings are recognised. Posts, suggestions and followed
+pages are left out, and so are entries that cannot be told apart. If Harness
+refuses the page while opening it, the panel warns that a tab may still be open. Long text is
+read in up to four segments. Facebook and YouTube lists are scrolled at most ten times,
+only when Harness reports `etkileşim` for the profile. The whole read stops after
+90 seconds. An open Harness call can add up to 75 seconds, and closing the tab another 75.
+
+### Counts and gaps
+
+`COMPLETE` means the page stated a total and exactly that many targets were
+read. Everything else is `PARTIAL` with its reasons, or `BLOCKED` when no list
+or no entry could be read. YouTube states no total, so its list is `PARTIAL` even if every
+channel was read. LinkedIn shows a collapsed list, for example 4 of 20, and the other 16
+stay unread. Instagram and TikTok show only the signed-in account because the
+switcher is closed. Login, verification, missing permission and Harness site
+rules each have their own message. Sign in or complete a verification yourself
+in Chrome, then refresh.
+
+### Stored data
+
+The inventory lives in the same private ledger file. Rows are separated by
+organization, profile, platform, parent and target. The parent is a digest of the
+Chrome installation id, because Harness does not report who is signed in. Only
+names, public handles, ids, times, counts and gap codes are kept. Page text and
+snapshots are never stored. A target missing from the latest read is marked and
+kept. A list older than 24 hours, or one whose last refresh was blocked, is out of
+date and must be refreshed before anyone decides on it.
+
+### Brands and drafts
+
+Names are compared without case, accents, spaces or the ı/i difference. A
+suggestion states its reason: same name, alias, same handle, extra words such
+as `Resmi` or `TR`, or similar spelling. Names with different numbers are never
+similar. Suggestions are never applied automatically. An operator confirms or
+rejects each one. Equal names on one platform, two brands that fit equally well,
+and a second account of a brand on the same platform also need the
+`I compared the id` tick.
+
+A draft can be given a confirmed, current target on its own platform. A Postiz
+channel with a different LinkedIn or YouTube id, or a different handle, is refused.
+Facebook can show another id than the one Postiz stores, so a different Facebook
+id counts as not comparable. When Postiz cannot
+compare them, the panel says so. The saved target is marked as not authorized,
+does not change the handoff above, opens no page and sends nothing.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /harness724/inventory` | Lists, counts, gaps, brands and saved draft targets |
+| `POST /harness724/inventory/refresh` | `{profile, platform}` |
+| `POST /harness724/inventory/brands` | `{name, aliases}` |
+| `POST /harness724/inventory/decide` | `{key, brand, decision, checked}` |
+| `POST /harness724/:id/target` | `{key, revision}` |
+
 ## Resetting a handoff
 
 `Reset this draft` frees a draft after an operator has reviewed its outcome and
@@ -181,6 +260,8 @@ runner leaves temporary build and ledger files in the OS temporary directory.
 
 `qa/` is an independent suite. It blocks non-loopback connections and covers
 process races, a killed transfer, tenant isolation, damaged media and resets.
+`inventory.test.cjs` covers the inventory routes, the real stdio client and the
+rendered panel. `qa/inventory.test.cjs` covers page reading, matching and storage.
 
 The branch starts at `a8de3e4`. Commit `f71a4c3` adds the authenticated
 backend, MCP workflow, ledger and initial offline tests. The following

@@ -32,3 +32,44 @@ export const fixtures = new Map([
     ),
   }],
 ]);
+
+// Fictional brands. The same ones appear under different spellings on purpose.
+const brands = ['Örnek Kahve', 'Kurgu Çiçekçilik', 'Işıltı Örnek Optik', 'Hayali Fırın', 'Deneme Şubesi 1', 'Deneme Şubesi 2',
+  'Düş Kitabevi', 'Masal Oyuncak', 'Sahte Güneş Turizm'];
+const plain = (name: string) => name.normalize('NFKD').toLowerCase().replace(/ı/g, 'i').replace(/[^a-z0-9]/g, '');
+type FixtureItem = { role: string; name: string; href?: string; type?: string };
+const link = (name: string, href: string): FixtureItem => ({ role: 'link', name, href });
+const button = (name: string): FixtureItem => ({ role: 'button', name });
+
+// Synthetic account pages in the shape Harness snapshots use. Not copies of a real page.
+export function socialPage(profile: string, address: string): { url: string; lines: string[]; elements: FixtureItem[] } | undefined {
+  const first = profile === 'Synthetic A';
+  const { origin } = new URL(address);
+  switch (address) {
+    case 'https://www.facebook.com/pages/?category=your_pages':
+      if (!first) return { url: origin + '/login/?next=pages', lines: ['Log in'], elements: [button('Log in')] };
+      return { url: address,
+        lines: ['Pages you manage (9)', ...brands.flatMap(name => [name, '2 notifications', 'Create post']),
+          'Suggested for you', 'Örnek Öneri', 'Follow'],
+        elements: [...brands.map((name, index) => link(name, origin + '/profile.php?id=' + (900000000001 + index))),
+          link('Örnek Öneri', origin + '/ornekoneri')] };
+    case 'https://www.youtube.com/channel_switcher': {
+      const names = first ? [...brands, ...Array.from({ length: 13 }, (_, index) => 'Kurgu Kanal ' + (index + 1))] : ['ORNEK KAHVE TV', 'Kurgu Cicekcilik'];
+      return { url: address, elements: names.map(name => button(name + ' @' + plain(name))),
+        lines: ['Your channels', ...names.flatMap(name => [name, '@' + plain(name), '12 subscribers'])] };
+    }
+    case 'https://www.linkedin.com/feed/':
+      if (!first) return { url: address, lines: ["You don't have permission to view this page"], elements: [] };
+      return { url: address,
+        lines: ['My pages (20)', ...brands.slice(0, 4), 'Show all 20 pages', 'Start a post', 'Örnek Akış Sayfası', 'Kurgu gönderi'],
+        elements: [...brands.slice(0, 4).map((name, index) => link(name, origin + '/company/' + (70001 + index) + '/admin/')),
+          button('Show all 20 pages'), link('Örnek Akış Sayfası', origin + '/company/ornek-akis/')] };
+    case 'https://www.instagram.com/':
+      return { url: address, lines: ['Kurgu akış'],
+        elements: [link('akis.yazari', origin + '/akis.yazari/'), link('Profile', origin + (first ? '/ornekkahve/' : '/kurgu.cicekcilik/'))] };
+    case 'https://www.tiktok.com/':
+      return { url: address, lines: ['Kurgu akış'],
+        elements: [link('akis.yazari', origin + '/@akis.yazari'), link('Profil', origin + (first ? '/@ornekkahve' : '/@kurgucicek'))] };
+  }
+  return undefined;
+}

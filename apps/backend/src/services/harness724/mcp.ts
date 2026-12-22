@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { Mcp } from './workflow';
 import { origin } from './workflow';
+import { socialPage } from './fixtures';
 
 export const accounts = new Map([
   ['Synthetic A', 'harness724-account-a'],
@@ -74,6 +75,7 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   const connections = new Map([...accounts.keys()].map(name => [name, randomUUID()]));
   const tabs = new Map<string, number>();
+  const pages = new Map<unknown, { profile: string; closed?: boolean; page: NonNullable<ReturnType<typeof socialPage>> }>();
   const server = createMcpServer(async (tool, args) => {
     if (tool === 'health') return { status: 'ready', profiles: [...accounts.keys()] };
     const profile = String(args.profile);
@@ -88,6 +90,22 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
     if (tool === 'snapshot' && args.tabId === tabs.get(profile) && tabs.has(profile)) {
       return { ...identity, tabId: args.tabId, complete: true, verifiedAccount: accounts.get(profile),
         uploadAllowed: profile === 'Synthetic A' };
+    }
+    const page = tool === 'new_tab' && args.active === false ? socialPage(profile, String(args.url)) : undefined;
+    if (page) {
+      const tabId = 100 + pages.size;
+      pages.set(tabId, { profile, page });
+      return { ...identity, url: page.url, tabId, owned: true };
+    }
+    const open = pages.get(args.tabId);
+    if (open?.profile === profile && !open.closed && tool === 'close_tab') {
+      open.closed = true;
+      return { ...identity, closed: true, tabId: args.tabId };
+    }
+    if (open?.profile === profile && !open.closed && tool === 'snapshot') {
+      const text = open.page.lines.join('\n');
+      return { ...identity, url: open.page.url, snapshotId: randomUUID(), text: text.slice(0, Number(args.maxChars)), textOffset: 0,
+        hasMoreText: text.length > Number(args.maxChars), canContinue: false, elements: open.page.elements, limitations: {} };
     }
     throw new Error('FIXTURE_OPERATION_DENIED');
   }, { mode: 'salt-okuma' });
