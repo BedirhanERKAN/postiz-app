@@ -2,11 +2,12 @@ import { digest, ownedTab, profiles } from './workflow';
 import type { Mcp } from './workflow';
 import { policyCodes } from './local';
 
-type Item = { role?: string; name?: string; type?: string; href?: string };
-type Page = { lines: string[]; items: Item[]; cut: boolean; textCut: boolean };
+export type Item = { ref?: string; role?: string; name?: string; type?: string; href?: string; disabled?: boolean;
+  uploadTarget?: boolean; accept?: string; multiple?: boolean };
+type Page = { lines: string[]; items: Item[]; cut: boolean; textCut: boolean; snapshotId?: unknown; latest: Item[] };
 export type Found = { target: string; label: string; handle: string };
 type View = {
-  recognised: boolean; found: Found[]; total: number | null;
+  recognised: boolean; found: Found[]; total: number | null; closing?: string;
   collapsed: boolean; cut: boolean; ambiguous: number; unidentified: number; unproven: number;
 };
 export type Reading = {
@@ -32,17 +33,31 @@ type Site = {
   // Ids here are the ones Postiz stores, so a different id is a different account.
   sameIds?: boolean;
   read?: 'links' | 'handles';
+  // The one button a person may allow to be pressed, by its exact name. It opens the full list in a dialog.
+  expand?: RegExp;
+  // The target's own address, for sites where a person can prepare a post for a chosen target.
+  home?: (target: string) => string | null;
+  // A composer that opens in a dialog, up to the preview it shows before anything is shared.
+  composer?: {
+    // The signed-in account's own settings page, and the page and addresses of the composer.
+    account: string; url: string; paths: RegExp;
+    // Controls that open the dialog, pressed at most once each and in this order.
+    open: RegExp[]; dialog: RegExp; preview: RegExp; next: RegExp;
+  };
+  // Choosing a file here already saves a draft.
+  autosaves?: boolean;
   identify: (url: URL) => { target: string; handle: string } | null;
 };
 
 // İ, ı and accented letters compare equal to their plain forms.
 export const fold = (value: string) => value.normalize('NFKD').toLowerCase().replace(/ı/g, 'i').replace(/\p{M}/gu, '');
-const clean = (value: unknown) => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+export const clean = (value: unknown) => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
 const byId = (id: string, handle = '') => ({ target: 'id:' + id, handle });
 const byHandle = (handle: string) => ({ target: 'handle:' + handle.toLowerCase(), handle: handle.toLowerCase() });
 
 // A count beside an entry can be a link of its own and is never its name.
 const notices = /^\d+\+?(?: (?:new |yeni )?(?:notifications?|bildirim|messages?|mesaj))?$/;
+const targetOf = (value: string) => /^(id|handle):(.+)$/.exec(value)?.slice(1) ?? [];
 const facebookPaths = ['pages', 'groups', 'watch', 'marketplace', 'events', 'gaming', 'friends', 'help', 'notifications',
   'messages', 'reel', 'reels', 'stories', 'hashtag', 'login', 'policies', 'business', 'settings', 'bookmarks', 'photo',
   'search', 'memories', 'saved', 'privacy', 'profile.php', 'insights', 'adsmanager'];
@@ -55,6 +70,10 @@ export const socialSites = new Map<string, Site>([
     url: 'https://www.facebook.com/pages/?category=your_pages', providers: ['facebook'], read: 'links', lazy: true,
     start: 'pages you manage|yonettigin(?:iz)? sayfalar',
     stop: 'discover|liked pages|suggested.*|pages you (?:may like|follow)|kesfet|begenilen sayfalar|.*onerilen.*',
+    home: value => {
+      const [kind, name] = targetOf(value);
+      return !kind ? null : 'https://www.facebook.com/' + (kind === 'id' ? 'profile.php?id=' : '') + name;
+    },
     proof: /^(?:create (?:a )?post|promote|switch(?: now)?|manage page|gonderi olustur|one cikar|gecis yap|sayfayi yonet)$/,
     identify: url => {
       // A bare number in the address is the same id that profile.php takes.
@@ -69,6 +88,11 @@ export const socialSites = new Map<string, Site>([
     url: 'https://www.youtube.com/channel_switcher', redirects: ['/account'], providers: ['youtube'], read: 'handles', lazy: true, sameIds: true,
     start: 'your channels|all channels|tum kanallar|channels|(?:select|choose) a channel|switch account|kanallariniz|kanallarim|kanallar|kanal sec(?:in)?|hesap degistir',
     stop: 'subscriptions|explore|settings|more from youtube|abonelikler|kesfet|ayarlar',
+    home: value => {
+      const [kind, name] = targetOf(value);
+      return !kind ? null : 'https://www.youtube.com/' + (kind === 'id' ? 'channel/' : '@') + name;
+    },
+    autosaves: true,
     controls: /^(?:search (?:for )?your channels|create (?:a )?channel|kanallarinizi arayin|kanal olustur)$/,
     rows: /(?:^|[•·|] ?)(?:[\d.,]+ ?\S* (?:subscribers?|abone)|no subscribers|abone yok)$/,
     identify: url => {
@@ -82,7 +106,11 @@ export const socialSites = new Map<string, Site>([
     start: 'manage|yonet|my pages|your pages|pages (?:you|i) manage|sayfalarim|sayfalariniz|yonettig(?:im|in|iniz) sayfalar',
     stop: 'advertise on linkedin|linkedin.{0,4} reklam.*|recent|groups|events|saved items|discover more|newsletters|start a post|gruplar|etkinlikler|kaydedilen.*|gonderi baslat|daha fazlasini kesfet',
     // The feed also links to companies, so only a notification count may stand between two entries.
-    rows: notices, roleUnproven: true,
+    rows: notices, roleUnproven: true, expand: /^(?:Show all|Tümünü göster) \(20\)$/,
+    home: value => {
+      const [kind, name] = targetOf(value);
+      return !kind ? null : 'https://www.linkedin.com/company/' + name + '/';
+    },
     identify: url => {
       const slug = /^\/(?:company|showcase)\/([\w%-]{1,100})(?:\/admin(?:\/.*)?)?\/?$/.exec(url.pathname)?.[1];
       return !slug ? null : /^\d+$/.test(slug) ? byId(slug) : byHandle(slug);
@@ -90,6 +118,11 @@ export const socialSites = new Map<string, Site>([
   }],
   ['instagram', {
     url: 'https://www.instagram.com/', providers: ['instagram', 'instagram-standalone'],
+    composer: {
+      account: 'https://www.instagram.com/accounts/edit/', url: 'https://www.instagram.com/', paths: /^\/(?:create\/[a-z]+\/?)?$/,
+      open: [/^(?:new post|yeni gonderi|(?:new post|yeni gonderi)?(?:create|olustur))$/, /^(?:post|gonderi)$/],
+      dialog: /^(?:create new post|yeni gonderi olustur)/, preview: /^(?:crop|kirp)/, next: /^(?:next|ileri)$/,
+    },
     identify: url => {
       const handle = /^\/([A-Za-z0-9._]{1,30})\/$/.exec(url.pathname)?.[1];
       return handle && !instagramPaths.includes(handle.toLowerCase()) ? byHandle(handle) : null;
@@ -109,6 +142,7 @@ const maxPolls = 5;
 const maxScrolls = 10;
 const maxSegments = 4;
 const maxElements = 500;
+const maxChars = 40000;
 const maxMs = 90 * 1000;
 const loginHosts = ['accounts.google.com'];
 // The tab is not ours any more, for example because its user pinned or moved it.
@@ -253,7 +287,7 @@ function section(site: Site, page: Page, from: number, total: number | null): Vi
   // A closing line that is also a menu entry elsewhere does not say where the section ends.
   const closing = items.flatMap((item, index) => clean(item.name) === lines[end] ? [index] : []);
   if (site.read === 'links') locate(entries, rows, proven, closing.length === 1 ? closing[0] : -1, entry => inside(entry.at));
-  const view: View = { recognised: true, found: [], total: total ?? more?.total ?? null, collapsed: Boolean(more),
+  const view: View = { recognised: true, found: [], total: total ?? more?.total ?? null, closing: lines[end], collapsed: Boolean(more),
     cut: page.cut || (page.textCut && end >= lines.length - 1), ambiguous: 0, unidentified: 0, unproven: 0 };
   const here = entries.filter(entry => inside(entry.at));
   const valid = here.filter(entry => proven(entry));
@@ -310,15 +344,43 @@ export function parse(platform: string, page: Page): View {
   return filled.length > 1 ? { ...nothing, recognised: true, ambiguous: filled.length } : filled[0] ?? views[0];
 }
 
-// Reads the targets one exact Chrome profile can see on one platform. It opens
-// its own background tab, never clicks, types or navigates, and closes the tab.
-export async function discover(platform: string, profile: string, call: Mcp,
-  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))): Promise<Reading> {
+// Reads the dialog that one press opened. Its text starts with the section's name and the
+// count, for example "Yönet (20)". The names below it are followed together with the links
+// after the dialog, one by one. The first line or link that does not fit ends the list, so
+// suggestions, a feed or an entry without its own link can never fill it up.
+function dialogEntries(site: Site, { lines, items }: Page, total: number) {
+  const list = new Map<string, Found>();
+  const dialogs = items.flatMap((item, index) => item.role === 'dialog' ? [index] : []);
+  const title = new RegExp('^(?:' + site.start + ') \\(' + total + '\\)$');
+  const titles = lines.flatMap((line, index) => title.test(fold(line)) ? [index] : []);
+  if (dialogs.length !== 1 || titles.length !== 1) return list;
+  let at = titles[0] + 1;
+  for (const { found, names } of linkRows(site, items.slice(dialogs[0] + 1)).rows) {
+    while (notices.test(fold(lines[at] ?? '')) && !names.has(lines[at])) at++;
+    const place = linkPlaces({ lines: lines.slice(at, at + 8), items, cut: false, textCut: false, latest: [] }, names).find(item => item.at === 0);
+    if (!found || !place) break;
+    list.set(found.target, { ...found, label: lines[at].slice(0, 200) });
+    at += place.size;
+  }
+  return list;
+}
+
+export const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+// Whether Harness lets this client act in the profile. Harness checks again on every call.
+export function interactive(health: Record<string, unknown>, profile: string) {
+  const policy = (health.profilePolicies as Record<string, { accessMode?: string }> | undefined)?.[profile];
+  return (policy ?? health as { accessMode?: string }).accessMode === 'etkileşim';
+}
+
+// Reads the targets one exact Chrome profile can see on one platform. It opens its own
+// background tab, never types or navigates, and closes the tab. It presses nothing,
+// except the site's one expand button when the person asked for that in this request.
+export async function discover(platform: string, profile: string, call: Mcp, wait = pause, expand = false): Promise<Reading> {
   const site = socialSites.get(platform)!;
   const health = await call('health', {});
   if (!(await profiles(async () => health)).includes(profile)) throw new Error('PROFILE_NOT_LISTED');
-  const policy = (health.profilePolicies as Record<string, { accessMode?: string }> | undefined)?.[profile];
-  const scrollable = (policy ?? health).accessMode === 'etkileşim';
+  const scrollable = interactive(health, profile);
   const deadline = Date.now() + maxMs;
   const expected = new URL(site.url);
   const gaps = new Set<string>();
@@ -332,14 +394,14 @@ export async function discover(platform: string, profile: string, call: Mcp,
     return call(tool, { profile, ...args });
   };
   async function load(): Promise<Page> {
-    const page: Page = { lines: [], items: [], cut: false, textCut: false };
+    const page: Page = { lines: [], items: [], cut: false, textCut: false, latest: [] };
     let text = '';
     let snapshotId: unknown;
     for (let segment = 1; ; segment++) {
       let part: Record<string, unknown>;
       try {
         // Account pages only need the site's own links, so almost no feed text is requested.
-        part = await step('snapshot', { tabId: tab!.tabId, maxChars: site.read ? 40000 : 100, maxElements, ...(snapshotId ? { snapshotId } : {}) });
+        part = await step('snapshot', { tabId: tab!.tabId, maxChars: site.read ? maxChars : 100, maxElements, ...(snapshotId ? { snapshotId } : {}) });
       } catch (error) {
         // The text changed between two segments. The next poll starts over.
         if (!snapshotId || (error as { code?: string }).code !== 'STALE_SNAPSHOT') throw error;
@@ -359,7 +421,12 @@ export async function discover(platform: string, profile: string, call: Mcp,
         page.items = Array.isArray(part.elements) ? part.elements : [];
         page.cut = page.items.length >= maxElements || Boolean((part.limitations as { incompleteRoots?: string } | undefined)?.incompleteRoots);
       }
+      // References belong to the newest segment only.
+      page.snapshotId = part.snapshotId;
+      page.latest = Array.isArray(part.elements) ? part.elements : [];
       text += String(part.text ?? '');
+      // Harness 1.1.0 cuts the text without naming a next segment.
+      if (site.read && part.hasMoreText === undefined && String(part.text ?? '').length >= maxChars) page.textCut = true;
       if (!part.hasMoreText || !site.read) break;
       if (!part.canContinue || segment === maxSegments) {
         page.textCut = true;
@@ -371,6 +438,49 @@ export async function discover(platform: string, profile: string, call: Mcp,
     // A handle at the cut may have lost its end and would name another account.
     if (page.textCut && page.lines.at(-1)?.startsWith('@')) page.lines.pop();
     return page;
+  }
+
+  // Presses the button once and accepts the dialog only if it is provably the same list.
+  async function expandList(before: Page) {
+    const buttons = before.latest.filter(item => site.expand!.test(clean(item.name)));
+    const [button] = buttons;
+    // A link would leave the page, and the same words elsewhere belong to something else.
+    if (!site.expand!.test(view.closing ?? '') || buttons.length !== 1 || button.role !== 'button' || button.href || button.disabled ||
+      !button.ref || before.items.some(item => item.role === 'dialog')) {
+      gaps.add('EXPAND_UNAVAILABLE');
+      return;
+    }
+    if (!scrollable) {
+      gaps.add('EXPAND_NOT_PERMITTED');
+      return;
+    }
+    try {
+      await step('click', { tabId: tab!.tabId, snapshotId: before.snapshotId, ref: button.ref });
+    } catch (error) {
+      const { code = '' } = error as { code?: string };
+      if (lostCodes.includes(code) || code === 'TAB_CLOSED') throw error;
+      // An unclear press is never repeated.
+      gaps.add(policyCodes.includes(code) ? 'EXPAND_NOT_PERMITTED' : 'EXPAND_UNCERTAIN');
+      return;
+    }
+    const total = view.total!;
+    const list = new Map<string, Found>();
+    let still = 0;
+    for (let round = 1; round <= maxScrolls && list.size < total && still < 2; round++) {
+      await wait(settleMs);
+      const size = list.size;
+      dialogEntries(site, await load(), total).forEach((item, key) => list.set(key, item));
+      still = list.size === size ? still + 1 : 0;
+      // A long dialog loads more rows when it is scrolled.
+      if (list.size && list.size < total) await step('scroll', { tabId: tab!.tabId, deltaY: 1500 });
+    }
+    // The dialog must hold every entry the section showed, and exactly as many as it counted.
+    if (list.size !== total || [...found.keys()].some(target => !list.has(target))) {
+      gaps.add('EXPAND_UNPROVEN');
+      return;
+    }
+    found = list;
+    view = { ...view, collapsed: false, ambiguous: 0, cut: false };
   }
 
   try {
@@ -391,6 +501,7 @@ export async function discover(platform: string, profile: string, call: Mcp,
       const login = page.items.some(item => item.type === 'password' || /^(?:log in|sign in|giris yap|oturum ac)$/.test(fold(clean(item.name))));
       throw stopWith(login ? 'LOGIN_REQUIRED' : permission.test(fold(page.lines.slice(0, 40).join(' '))) ? 'MISSING_PERMISSION' : 'LIST_NOT_FOUND');
     }
+    if (expand && site.expand && view.collapsed && found.size) await expandList(page);
     // Scrolling loads the rest of a long list. It only runs where the owner's
     // rules allow it, and stops as soon as a round shows nothing new.
     const unread = () => found.size > 0 && !view.collapsed && (view.total === null || found.size < view.total);

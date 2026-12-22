@@ -37,12 +37,16 @@ export const fixtures = new Map([
 const brands = ['Örnek Kahve', 'Kurgu Çiçekçilik', 'Işıltı Örnek Optik', 'Hayali Fırın', 'Deneme Şubesi 1', 'Deneme Şubesi 2',
   'Düş Kitabevi', 'Masal Oyuncak', 'Sahte Güneş Turizm'];
 const plain = (name: string) => name.normalize('NFKD').toLowerCase().replace(/ı/g, 'i').replace(/[^a-z0-9]/g, '');
-type FixtureItem = { role: string; name: string; href?: string; type?: string };
+// The 20 fictional companies behind "Tümünü göster (20)". Two share a name and differ in address.
+export const companies = [...brands, 'Örnek Kahve', ...Array.from({ length: 10 }, (_, index) => 'Kurgu Şirket ' + (index + 1))]
+  .map((name, index) => ({ name, slug: plain(name) + (index === brands.length ? '-2' : '') }));
+export const fictional = { brands, plain };
+type FixtureItem = { ref?: string; role: string; name: string; href?: string; type?: string };
 const link = (name: string, href: string): FixtureItem => ({ role: 'link', name, href });
 const button = (name: string): FixtureItem => ({ role: 'button', name });
 
 // Synthetic account pages in the shape Harness snapshots use. Not copies of a real page.
-export function socialPage(profile: string, address: string): { url: string; lines: string[]; elements: FixtureItem[] } | undefined {
+export function socialPage(profile: string, address: string, expanded = false): { url: string; lines: string[]; elements: FixtureItem[] } | undefined {
   const first = profile === 'Synthetic A';
   const { origin } = new URL(address);
   switch (address) {
@@ -65,9 +69,12 @@ export function socialPage(profile: string, address: string): { url: string; lin
     case 'https://www.linkedin.com/feed/':
       if (!first) return { url: address, lines: ["You don't have permission to view this page"], elements: [] };
       return { url: origin + '/feed/foryou/',
-        lines: ['Yönet', ...brands.slice(0, 4), 'Tümünü göster (20)', 'Advertise on LinkedIn', 'Örnek Akış Sayfası', 'Kurgu gönderi'],
+        lines: ['Yönet', ...brands.slice(0, 4), 'Tümünü göster (20)', 'Advertise on LinkedIn', 'Örnek Akış Sayfası', 'Kurgu gönderi',
+          ...(expanded ? ['Yönet (20)', ...companies.map(item => item.name)] : [])],
         elements: [...brands.slice(0, 4).map(name => link(name, origin + '/company/' + plain(name) + '/')),
-          button('Tümünü göster (20)'), link('Örnek Akış Sayfası', origin + '/company/ornek-akis/')] };
+          { ...button('Tümünü göster (20)'), ref: 'expand' }, link('Örnek Akış Sayfası', origin + '/company/ornek-akis/'),
+          ...(expanded ? [{ role: 'dialog', name: 'Yönet (20)' },
+            ...companies.map(item => link(item.name, origin + '/company/' + item.slug + '/'))] : [])] };
     case 'https://www.instagram.com/':
       return { url: address, lines: ['Kurgu akış'],
         elements: [link('akis.yazari', origin + '/akis.yazari/'), link('Profile', origin + (first ? '/ornekkahve/' : '/kurgu.cicekcilik/'))] };

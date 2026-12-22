@@ -6,13 +6,14 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
+import { checkStaged, choices, onLoopback, prepare, preview, testComposer } from '../../services/harness724/composer';
 import { discover, socialSites } from '../../services/harness724/discovery';
 import { fixtures } from '../../services/harness724/fixtures';
 import { handoffs, publicHandoff, siteAccepts, sites } from '../../services/harness724/local';
 import { inventory } from '../../services/harness724/inventory';
 import { withLocalHarness, withMacHarness, accounts } from '../../services/harness724/mcp';
 import { ledger, profiles, publicRun } from '../../services/harness724/workflow';
-import type { Asset } from '../../services/harness724/workflow';
+import type { Asset, Mcp } from '../../services/harness724/workflow';
 
 type Session = Request & { org?: { id: string }; user?: { id: string } };
 
@@ -48,13 +49,13 @@ function refused(error: unknown): HttpException {
   const message = error instanceof Error ? error.message : '';
   if (message === 'DRAFT_ALREADY_RESERVED') return new ConflictException('Draft already reserved for review');
   if (message === 'RESET_REFUSED') return new ConflictException('This outcome cannot be reset');
-  if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT'].includes(message)) {
+  if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT', 'FILE_NOT_STAGED', 'FILE_DIFFERENT', 'UPLOAD_UNSUPPORTED', 'ONE_FILE'].includes(message)) {
     return new BadRequestException(message);
   }
   if (['PROFILE_NOT_LISTED', 'BRAND_INVALID'].includes(message)) return new BadRequestException(message);
   if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN'].includes(message)) return new NotFoundException(message);
   if (['REFRESH_RUNNING', 'ALIAS_IN_USE', 'TARGET_STALE', 'TARGET_HAS_BRAND', 'AMBIGUOUS_TARGET', 'TARGET_UNCONFIRMED',
-    'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH'].includes(message)) return new ConflictException(message);
+    'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH', 'TARGET_CHANGED', 'PREPARATION_OPEN'].includes(message)) return new ConflictException(message);
   return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
@@ -82,7 +83,11 @@ export class Harness724Controller {
     if (!root || !file || !isAbsolute(root) || !isAbsolute(file)) throw new ServiceUnavailableException();
     const directory = process.env.POSTIZ_HARNESS724_HANDOFF;
     if (mode === 'local' && (!directory || !isAbsolute(directory))) throw new ServiceUnavailableException();
-    return { org, user, root, file, directory: mode === 'local' ? directory : undefined };
+    // Fictional accounts of the test composer never share a file with real ones.
+    const test = mode === 'local' ? testComposer() : undefined;
+    return { org, user, root, file: test ? file + '.loopback' : file, directory: mode === 'local' ? directory : undefined, test,
+      harness: <T>(operation: (call: Mcp) => Promise<T>) => mode === 'local'
+        ? withMacHarness(root, call => operation(test ? onLoopback(test, call) : call)) : withLocalHarness(root, operation) };
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -110,7 +115,7 @@ export class Harness724Controller {
   @Get()
   @Header('Cache-Control', 'no-store')
   async options(@Req() req: Session) {
-    const { org, root, directory } = await this.scope(req);
+    const { org, directory, harness } = await this.scope(req);
     const drafts = await this.db.post.findMany({
       where: eligible(org), take: 100, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       select: { id: true, updatedAt: true, integration: { select: { name: true, providerIdentifier: true } } },
@@ -119,14 +124,14 @@ export class Harness724Controller {
       return {
         mode: directory ? 'local' : 'offline', drafts, pilotEnabled: false,
         // Saved handoffs stay readable while the owner's Chrome is disconnected.
-        profiles: await (directory ? withMacHarness(root, profiles).catch((): string[] => []) : withLocalHarness(root, profiles)),
+        profiles: await (directory ? harness(profiles).catch((): string[] => []) : harness(profiles)),
       };
     } catch {
       throw new ServiceUnavailableException('Harness MCP schemas unavailable');
     }
   }
 
-  private async inventoryView(org: string, file: string) {
+  private async inventoryView({ org, file, directory, test }: { org: string; file: string; directory?: string; test?: string }) {
     const drafts = await this.db.post.findMany({
       where: eligible(org, socialProviders), take: 100, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       select: { id: true, updatedAt: true,
@@ -136,6 +141,9 @@ export class Harness724Controller {
       ...store.view(org, drafts.map(({ id, updatedAt, integration }) => ({ id, revision: updatedAt.toISOString(),
         provider: integration.providerIdentifier, internalId: integration.internalId, handle: integration.profile }))),
       platforms: [...socialSites.keys()],
+      expandable: [...socialSites].filter(([, site]) => site.expand).map(([platform]) => platform),
+      enterable: directory ? [...socialSites].filter(([, site]) => site.composer).map(([platform]) => platform) : [],
+      composer: test ? 'test' : directory ? 'open' : null,
       drafts: drafts.map(({ id, updatedAt, integration }) => ({ id, updatedAt, name: integration.name,
         platform: [...socialSites].find(([, site]) => site.providers.includes(integration.providerIdentifier))?.[0] })),
     }));
@@ -145,58 +153,117 @@ export class Harness724Controller {
   @Get('inventory')
   @Header('Cache-Control', 'no-store')
   async inventory(@Req() req: Session) {
-    const { org, file } = await this.scope(req);
-    return this.inventoryView(org, file);
+    return this.inventoryView(await this.scope(req));
   }
 
   // Reads one platform in one exact profile, so the panel can show progress.
   @Post('inventory/refresh')
   async refresh(@Req() req: Session, @Body() body: unknown) {
-    const { org, root, file, directory } = await this.scope(req);
-    const { profile, platform } = (body ?? {}) as { profile?: unknown; platform?: unknown };
+    const scope = await this.scope(req);
+    const { org, file, harness } = scope;
+    const { profile, platform, expand = false } = (body ?? {}) as { profile?: unknown; platform?: unknown; expand?: unknown };
     if (typeof profile !== 'string' || !profile || profile.length > 60 || typeof platform !== 'string' || !socialSites.has(platform)) {
       throw new BadRequestException('Select an exact profile and platform');
     }
+    // The one press is a separate choice for this read. It is never assumed or remembered.
+    if (typeof expand !== 'boolean' || (expand && !socialSites.get(platform)!.expand)) throw new BadRequestException('This list cannot be expanded');
     await this.withStore(() => inventory(file), async store => {
       const token = store.begin(org, profile, platform);
       try {
-        const reading = await (directory ? withMacHarness : withLocalHarness)(root, call => discover(platform, profile, call));
+        const reading = await harness(call => discover(platform, profile, call, undefined, expand));
         store.save(org, profile, platform, token, reading);
       } finally {
         store.release(token);
       }
     });
-    return this.inventoryView(org, file);
+    return this.inventoryView(scope);
+  }
+
+  // One file in the composer of an account the owner typed, up to the preview before sharing.
+  @Post('compose/preview')
+  async preview(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.scope(req);
+    if (!scope.directory) throw new NotFoundException();
+    const { profile, platform, handle, checked, files } = (body ?? {}) as Record<string, unknown>;
+    const site = typeof platform === 'string' ? socialSites.get(platform) : undefined;
+    const name = typeof handle === 'string' ? handle.replace(/^@/, '').toLowerCase() : '';
+    if (!site?.composer || typeof profile !== 'string' || !profile || profile.length > 60 || checked !== true || !name ||
+      site.identify(new URL('/' + encodeURIComponent(name) + '/', site.url))?.handle !== name) {
+      throw new BadRequestException('HANDLE_INVALID');
+    }
+    await this.withStore(() => inventory(scope.file), async store => {
+      const chosen = choices(files);
+      // The preview shows one file at a time, so only one can be proven.
+      if (chosen.length !== 1) throw new Error('ONE_FILE');
+      await checkStaged(chosen);
+      const { run, target } = store.reserveEntered(scope.org, profile, platform as string, name, chosen, scope.user);
+      store.settle(run, await scope.harness(call => preview(target, chosen, call))
+        .catch(() => ({ status: 'REVIEW' as const, reason: 'OUTCOME_UNCERTAIN', tab: 'OPEN' as const })));
+    });
+    return this.inventoryView(scope);
+  }
+
+  // Opens the target the owner chose. Files only reach the test composer here.
+  @Post('compose')
+  async compose(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.scope(req);
+    const { org, user, file, directory, test, harness } = scope;
+    if (!directory) throw new NotFoundException();
+    const { key, target: id, checked, files = [] } = (body ?? {}) as { key?: unknown; target?: unknown; checked?: unknown; files?: unknown };
+    if (typeof key !== 'string' || typeof id !== 'string' || checked !== true) throw new BadRequestException('Select a target and compare its id');
+    await this.withStore(() => inventory(file), async store => {
+      if (!test && (!Array.isArray(files) || files.length)) throw new Error('UPLOAD_UNSUPPORTED');
+      const chosen = test ? choices(files) : [];
+      await checkStaged(chosen);
+      const { run, target } = store.reserve(org, key, id, chosen, user);
+      // Without an answer the stored outcome stays uncertain.
+      store.settle(run, await harness(call => prepare(target, chosen, call, test))
+        .catch(() => ({ status: 'REVIEW' as const, reason: 'OUTCOME_UNCERTAIN', tab: 'OPEN' as const })));
+    });
+    return this.inventoryView(scope);
+  }
+
+  @Post('compose/clear')
+  async clearPreparation(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.scope(req);
+    const { id, reviewed } = (body ?? {}) as { id?: unknown; reviewed?: unknown };
+    if (!scope.directory) throw new NotFoundException();
+    if (typeof id !== 'string' || typeof reviewed !== 'string') throw new BadRequestException('Name the outcome you reviewed');
+    await this.withStore(() => inventory(scope.file), store => store.clear(scope.org, id, reviewed, scope.user));
+    return this.inventoryView(scope);
   }
 
   @Post('inventory/brands')
   async brand(@Req() req: Session, @Body() body: unknown) {
-    const { org, file } = await this.scope(req);
+    const scope = await this.scope(req);
+    const { org, file } = scope;
     const { name, aliases = [] } = (body ?? {}) as { name?: unknown; aliases?: unknown };
     if (typeof name !== 'string' || !Array.isArray(aliases) || aliases.some(item => typeof item !== 'string')) {
       throw new BadRequestException('BRAND_INVALID');
     }
     await this.withStore(() => inventory(file), store => store.addBrand(org, name, aliases));
-    return this.inventoryView(org, file);
+    return this.inventoryView(scope);
   }
 
   // Suggestions are never applied on their own. An operator decides each one.
   @Post('inventory/decide')
   async decide(@Req() req: Session, @Body() body: unknown) {
-    const { org, user, file } = await this.scope(req);
+    const scope = await this.scope(req);
+    const { org, user, file } = scope;
     const { key, brand, decision, checked } = (body ?? {}) as Record<string, unknown>;
     if (typeof key !== 'string' || typeof brand !== 'string' || (decision !== 'confirm' && decision !== 'reject')) {
       throw new BadRequestException('Select a target, a brand and a decision');
     }
     await this.withStore(() => inventory(file), store => decision === 'confirm'
       ? store.confirm(org, key, brand, user, checked === true) : store.reject(org, key, brand, user));
-    return this.inventoryView(org, file);
+    return this.inventoryView(scope);
   }
 
   // Saves the intended target of a draft. It opens no page and sends nothing.
   @Post(':id/target')
   async target(@Req() req: Session, @Param('id') id: string, @Body() body: unknown) {
-    const { org, user, file } = await this.scope(req);
+    const scope = await this.scope(req);
+    const { org, user, file } = scope;
     const { key, revision } = (body ?? {}) as { key?: unknown; revision?: unknown };
     if (typeof key !== 'string' || typeof revision !== 'string') throw new BadRequestException('Select a target and draft revision');
     const draft = await this.db.post.findFirst({
@@ -207,7 +274,7 @@ export class Harness724Controller {
     if (revision !== draft.updatedAt.toISOString()) throw new ConflictException('Draft changed');
     await this.withStore(() => inventory(file), store => store.associate(org, { id, revision,
       provider: draft.integration.providerIdentifier, internalId: draft.integration.internalId, handle: draft.integration.profile }, key, user));
-    return this.inventoryView(org, file);
+    return this.inventoryView(scope);
   }
 
   @Get(':id')
@@ -258,7 +325,9 @@ export class Harness724Controller {
 
   @Post(':id')
   async run(@Req() req: Session, @Param('id') id: string, @Body() body: unknown) {
-    const { org, root, file, directory } = await this.scope(req);
+    const { org, file, directory, test, harness } = await this.scope(req);
+    // Draft handoffs open real pages, which do not exist beside a test composer.
+    if (test) throw new ConflictException('Drafts are not used with the test composer');
     const { profile, revision, files } = (body ?? {}) as { profile?: unknown; revision?: unknown; files?: unknown };
     if (typeof profile !== 'string' || (!directory && !accounts.has(profile)) || typeof revision !== 'string') {
       throw new BadRequestException('Select an exact profile and draft revision');
@@ -270,7 +339,7 @@ export class Harness724Controller {
         throw new BadRequestException('Select one file for each media item in the draft');
       }
       return this.withStore(() => handoffs(file, directory), async store => ({
-        run: publicHandoff(await withMacHarness(root, call => store.run({
+        run: publicHandoff(await harness(call => store.run({
           org, draft: id, integration: draft.integrationId, revision, provider: draft.integration.providerIdentifier,
           profile, account: draft.integration.internalId, content: draft.content, files,
         }, call))),
@@ -292,7 +361,7 @@ export class Harness724Controller {
     if (!siteAccepts(draft.integration.providerIdentifier, media)) handoff = true;
 
     return this.withStore(() => ledger(file), async store => ({
-      run: publicRun(await withLocalHarness(root, call => store.run({
+      run: publicRun(await harness(call => store.run({
         org, draft: id, integration: draft.integrationId, revision,
         profile, account: draft.integration.internalId, content: draft.content,
         media: handoff ? [] : media, handoff,

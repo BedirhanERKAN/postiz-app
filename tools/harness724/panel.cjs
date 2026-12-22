@@ -1,5 +1,6 @@
 // The real page and controller on loopback, without the Postiz database. Started by panel.sh.
-// Whoever has the printed link is the panel's only user. Local mode has no drafts, so it only reads lists.
+// Whoever has the printed link is the panel's only user. Only offline mode has drafts.
+// Composer mode uses the real Harness and Chrome, but every page is the fictional site of testsite.cjs.
 require('reflect-metadata');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { mkdirSync, readFileSync } = require('node:fs');
@@ -11,8 +12,9 @@ const { NestFactory } = require('@nestjs/core');
 
 const output = process.env.H724_TEST_BUILD;
 const mode = process.argv[2];
-if (!output || !['offline', 'local'].includes(mode)) throw new Error('Run through panel.sh');
+if (!output || !['offline', 'local', 'composer'].includes(mode)) throw new Error('Run through panel.sh');
 const { Harness724Controller } = require(join(output, 'apps/backend/src/api/routes/harness724.controller.js'));
+const { createTestSite } = require('./testsite.cjs');
 const { PrismaService } = require(join(output, 'libraries/nestjs-libraries/src/database/prisma/prisma.service.js'));
 
 const owner = 'panel-owner';
@@ -20,7 +22,7 @@ const org = 'panel';
 const home = resolve(process.env.POSTIZ_HARNESS724_PANEL_HOME || join(homedir(), '.postiz-harness724'));
 mkdirSync(join(home, 'handoff'), { recursive: true, mode: 0o700 });
 Object.assign(process.env, {
-  POSTIZ_HARNESS724_MODE: mode, POSTIZ_HARNESS724_OWNER: owner, POSTIZ_HARNESS724_HANDOFF: join(home, 'handoff'),
+  POSTIZ_HARNESS724_MODE: mode === 'offline' ? mode : 'local', POSTIZ_HARNESS724_OWNER: owner, POSTIZ_HARNESS724_HANDOFF: join(home, 'handoff'),
   // Fictional and real accounts never share a file.
   POSTIZ_HARNESS724_LEDGER: join(home, mode + '.sqlite'),
 });
@@ -29,7 +31,7 @@ const draft = (id, providerIdentifier, internalId, image) => ({
   id, updatedAt: new Date('2026-01-01T00:00:00.000Z'), integrationId: 'channel-' + id, content: 'Synthetic draft', image,
   integration: { name: 'Synthetic ' + providerIdentifier, providerIdentifier, internalId, profile: null },
 });
-const drafts = mode === 'local' ? [] : [
+const drafts = mode !== 'offline' ? [] : [
   draft('panel-instagram', 'instagram', 'harness724-account-a', JSON.stringify([{ path: 'harness724:pixel.png' }])),
   draft('panel-facebook', 'facebook', '900000000001', '[]'),
 ];
@@ -70,6 +72,13 @@ li{border:1px solid #bbb;border-radius:6px;padding:.6rem}ul,ol{padding:0;display
 [role=alert]{color:#b00020}</style><div id="root"></div><script src="/panel.js"></script></html>`;
 
 async function start() {
+  // Set in every mode, so an inherited address never turns local mode into something else.
+  let site;
+  delete process.env.POSTIZ_HARNESS724_TEST_COMPOSER;
+  if (mode === 'composer') {
+    site = await createTestSite(Number(process.env.POSTIZ_HARNESS724_TEST_COMPOSER_PORT ?? 4725));
+    process.env.POSTIZ_HARNESS724_TEST_COMPOSER = site.origin;
+  }
   const script = bundle(join(output, 'apps/frontend/src/app/(app)/(site)/harness724/page.js'));
   const key = randomBytes(32).toString('hex');
   const session = randomBytes(32).toString('hex');
@@ -96,8 +105,8 @@ async function start() {
   });
   await app.listen(Number(process.env.POSTIZ_HARNESS724_PANEL_PORT ?? 4724), '127.0.0.1');
   host = '127.0.0.1:' + app.getHttpServer().address().port;
-  console.log(`Harness 724 panel (${mode}). Open this private link in your browser:\nhttp://${host}/?key=${key}\nSaved lists: ${home}\nStop with Ctrl+C.`);
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
+  console.log(`Harness 724 panel (${mode}). Open this private link in your browser:\nhttp://${host}/?key=${key}\nSaved lists: ${home}${site ? `\nTest site and its active accounts: ${site.origin}/` : ''}\nStop with Ctrl+C.`);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => Promise.all([app.close(), site?.close()]).then(() => process.exit(0)));
 }
 start().catch(error => {
   console.error('The panel could not start: ' + error.message);

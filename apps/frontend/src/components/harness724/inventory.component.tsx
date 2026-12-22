@@ -10,13 +10,22 @@ type Target = {
   brand: string | null;
   suggestions: { brand: string; name: string; reason: string; score: number }[];
   warnings: string[];
+  preparable: boolean;
 };
 type Scan = {
   profile: string; platform: string; status: 'COMPLETE' | 'PARTIAL' | 'BLOCKED';
   total: number | null; observed: number; stale: boolean; gaps: string[]; attempted: string; succeeded: string | null;
 };
+type Preparation = {
+  id: string; key: string; label: string; target: string; profile: string; platform: string; files: string[];
+  status: 'RUNNING' | 'PREPARED' | 'HANDOFF' | 'REFUSED' | 'REVIEW'; reason: string; tab: 'NONE' | 'OPEN' | 'CLOSED'; at: string;
+};
 type Inventory = {
   platforms: string[];
+  expandable: string[];
+  enterable: string[];
+  composer: 'test' | 'open' | null;
+  preparations: Preparation[];
   scans: Scan[];
   targets: Target[];
   brands: { id: string; name: string; aliases: string[] }[];
@@ -41,6 +50,10 @@ const gapMessages: Record<string, string> = {
   ENTRIES_MISSING: 'Fewer entries were read than the page counts.',
   COUNT_MISMATCH: 'More entries were read than the page counts. Check the list in Chrome.',
   PAGE_CUT: 'The page was too long to read in full.',
+  EXPAND_UNAVAILABLE: 'The page has no single “Show all (20)” button in the managed section, so nothing was pressed.',
+  EXPAND_NOT_PERMITTED: 'Harness does not allow pressing buttons in this profile. The rule stays in force.',
+  EXPAND_UNCERTAIN: 'Chrome did not confirm the press. It was not repeated.',
+  EXPAND_UNPROVEN: 'The opened list did not match the managed section, so only the visible entries were kept.',
   LOAD_LIMIT: 'Loading stopped at the time or scroll limit.',
   LOAD_NOT_PERMITTED: 'This profile is read-only, so a longer list could not be scrolled.',
   AMBIGUOUS_ENTRIES: 'Entries with the same name could not be told apart and were left out.',
@@ -70,8 +83,35 @@ const identities: Record<string, string> = {
 const problems: Record<string, string> = {
   DRAFT_CHANGED: 'The draft changed after this was saved. Save it again.',
   BRAND_CHANGED: 'The brand of this target changed. Save it again.',
-  TARGET_STALE: 'The target is out of date. Refresh it first.',
+  TARGET_STALE: 'The target is out of date. Refresh its list first.',
   CHANNEL_MISMATCH: 'The Postiz channel is a different account.',
+};
+const outcomes: Record<string, string> = {
+  FILES_ATTACHED: 'The files are attached in the test composer and their previews are shown. Nothing was published.',
+  PREVIEW_READY: 'The file is in the composer and its preview is open in Chrome. Nothing was shared. Look at it in the tab, then close the composer and discard the post.',
+  COMPOSER_UNKNOWN: 'The composer was not recognised or is not verified, so no file was given to it.',
+  COMPOSER_BLOCKED: 'Another dialog covers the page. Close it yourself in Chrome, then prepare again.',
+  OTHER_FILE_FIELD: 'The page already has another file field, for example in a chat. Nothing was attached, because the file could end up there.',
+  LOGIN_REQUIRED: 'Login required. Sign in yourself in this Chrome profile.',
+  PRESS_UNCERTAIN: 'Chrome did not confirm that the composer opened. Nothing was attached and nothing is repeated.',
+  TAB_NOT_CLOSED: 'The tab that checked the account could not be closed. Nothing was attached.',
+  DRAFT_AUTOSAVE: 'The channel page is open in Chrome. YouTube saves a draft as soon as a file is chosen, so no file was given to it.',
+  TARGET_ADDRESS_UNKNOWN: 'This target has no known address of its own.',
+  TARGET_PAGE_MISMATCH: 'The site opened a different page than the target. Nothing was attached.',
+  IDENTITY_UNKNOWN: 'The page does not say which account is active. Nothing was attached.',
+  IDENTITY_MISMATCH: 'A different account is active. Switch it yourself, then prepare again. Nothing was attached.',
+  FILE_INPUT_UNKNOWN: 'The page has no single file field that takes these files. Nothing was attached.',
+  PROFILE_NOT_LISTED: 'This Chrome profile is no longer connected.',
+  UPLOAD_NOT_PERMITTED: 'Harness allows only reading in this profile. Nothing was attached.',
+  UPLOAD_UNAVAILABLE: 'Harness offers no upload to this client. It needs version 1.1.0 and an owner grant.',
+  UPLOAD_DENIED: 'The owner policy of Harness does not grant these files for this page. Nothing was attached.',
+  SITE_POLICY_DENIED: 'The Browser Harness site rules refused this page. The rule stays in force.',
+  READ_ONLY: 'Harness allows only reading in this profile. Nothing was attached.',
+  PREVIEW_UNVERIFIED: 'The files were given to the page, but it does not show each preview. Check Chrome.',
+  UPLOAD_UNCERTAIN: 'Chrome did not confirm the files. They may already be attached. Check Chrome. Nothing is repeated.',
+  TAB_OUTCOME_UNCERTAIN: 'Chrome did not confirm the tab. It may be open.',
+  TAB_UNVERIFIED: 'The tab could not be verified any more. It was left alone.',
+  OUTCOME_UNCERTAIN: 'The outcome is unknown. Check Chrome before doing anything else.',
 };
 const errors: Record<string, string> = {
   ...problems,
@@ -81,6 +121,15 @@ const errors: Record<string, string> = {
   BRAND_INVALID: 'Enter a brand name with letters or digits.',
   TARGET_HAS_BRAND: 'This target already has a brand. Remove that brand first.',
   AMBIGUOUS_TARGET: 'This match is ambiguous, or the brand already has another account here. Compare the id, tick the box and confirm again.',
+  TARGET_CHANGED: 'The target changed. Select it again.',
+  PREPARATION_OPEN: 'This target already has an open preparation. Review and clear it first.',
+  MEDIA_INVALID: 'Choose one to four PNG, JPEG or MP4 files, 5 MB together. Use plain names such as photo-1.png.',
+  ONE_FILE: 'Choose exactly one image or video for this preview.',
+  HANDLE_INVALID: 'Enter the exact account name, for example example.account.',
+  FILE_NOT_STAGED: 'A chosen file is not in the Harness uploads folder. The owner has to place it there first.',
+  FILE_DIFFERENT: 'The file in the Harness uploads folder differs from the one you chose.',
+  UPLOAD_UNSUPPORTED: 'Files are only given to the test composer.',
+  RESET_REFUSED: 'The outcome changed or is still running. Reload the page.',
   TARGET_UNCONFIRMED: 'Confirm a brand for this target first.',
 };
 
@@ -150,6 +199,110 @@ const TargetRow: FC<{ target: Target; brands: Inventory['brands']; busy: boolean
   );
 };
 
+const hashed = async (file: File) => ({ name: file.name, type: file.type, size: file.size,
+  sha256: [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(byte => byte.toString(16).padStart(2, '0')).join('') });
+
+const PreviewSection: FC<{ data: Inventory; busy: boolean; profiles: string[];
+  preview: (entry: { platform: string; profile: string; handle: string }, file: File) => Promise<void> }> = ({ data, busy, profiles, preview }) => {
+  const [platform, setPlatform] = useState(data.enterable[0]);
+  const [profile, setProfile] = useState('');
+  const [handle, setHandle] = useState('');
+  const [file, setFile] = useState<File>();
+  const [checked, setChecked] = useState(false);
+  const [round, setRound] = useState(0);
+  // The tick covers exactly the values it was given for.
+  const change = (update: () => void) => {
+    update();
+    setChecked(false);
+  };
+  return <>
+    <h3 className="font-semibold">Preview a file before sharing</h3>
+    <p>{data.composer === 'test' ? 'Uses the fictional site on this computer.' : 'Uses the real site in your Chrome.'} Checks that the account you enter is the active one,
+      opens its composer, adds one file and stops at the preview. It never continues, shares, saves a draft or switches accounts. The site can read the file as soon as it is added.</p>
+    {data.enterable.length > 1 && <label className="flex flex-col gap-1">Site
+      <select className={field} value={platform} disabled={busy} onChange={event => change(() => setPlatform(event.target.value))}>
+        {data.enterable.map(item => <option key={item} value={item}>{names[item]}</option>)}
+      </select>
+    </label>}
+    <label className="flex flex-col gap-1">Chrome profile for the preview
+      <select className={field} value={profile} disabled={busy} onChange={event => change(() => setProfile(event.target.value))}>
+        <option value="">Select a profile</option>
+        {profiles.map(item => <option key={item}>{item}</option>)}
+      </select>
+    </label>
+    <label className="flex flex-col gap-1">Exact {names[platform]} name
+      <input className={field} value={handle} maxLength={31} autoComplete="off" placeholder="example.account" disabled={busy}
+        onChange={event => change(() => setHandle(event.target.value.trim()))} /></label>
+    <label className="flex flex-col gap-1">One image or MP4 for the preview
+      <input key={round} type="file" accept="image/png,image/jpeg,video/mp4" disabled={busy} onChange={event => change(() => setFile(event.target.files?.[0]))} /></label>
+    <label className="flex gap-2">
+      <input type="checkbox" checked={checked} disabled={busy || !profile || !handle || !file} onChange={event => setChecked(event.target.checked)} />
+      This is my account and I chose this file for it
+    </label>
+    <button className={button + ' self-start'} disabled={busy || !checked || !file} onClick={() => {
+      setChecked(false);
+      setFile(undefined);
+      setRound(round + 1);
+      void preview({ platform, profile, handle }, file!);
+    }}>Open preview, do not share</button>
+  </>;
+};
+
+const ComposerSection: FC<{ data: Inventory; busy: boolean;
+  prepare: (target: Target, files: File[]) => Promise<void>; clear: (item: Preparation) => void }> = ({ data, busy, prepare, clear }) => {
+  const [key, setKey] = useState('');
+  // The tick and the files belong to one read of one target.
+  const [checkedFor, setCheckedFor] = useState('');
+  const [picked, setPicked] = useState<{ stamp: string; files: File[] }>({ stamp: '', files: [] });
+  const target = data.targets.find(item => item.key === key && item.preparable);
+  const stamp = target ? target.key + target.last : '';
+  const checked = Boolean(stamp) && checkedFor === stamp;
+  const files = picked.stamp === stamp ? picked.files : [];
+  const test = data.composer === 'test';
+  const select = (value: string) => {
+    setKey(value);
+    setCheckedFor('');
+    setPicked({ stamp: '', files: [] });
+  };
+  return <>
+    <h3 className="font-semibold">Prepare a post for a target</h3>
+    <p>{test
+      ? 'Attaches your files in the test composer on this computer. All accounts there are fictional.'
+      : 'Opens the page of the target you choose in its Chrome profile. No file is given to these sites.'} It never publishes, schedules, saves a draft or switches accounts.</p>
+    <label className="flex flex-col gap-1">Target
+      <select className={field} value={target ? key : ''} disabled={busy} onChange={event => select(event.target.value)}>
+        <option value="">{data.targets.some(item => item.preparable) ? 'Select a target' : 'No target was read in the last 15 minutes'}</option>
+        {data.targets.filter(item => item.preparable).map(item => <option key={item.key} value={item.key}>
+          {names[item.platform]} · {item.label} · {item.target} · {item.profile}</option>)}
+      </select>
+    </label>
+    {target && <div className="flex flex-col gap-2">
+      <span className="break-all">Selected: <strong>{target.label}</strong> · {target.target} on {names[target.platform]} in profile {target.profile}</span>
+      {test && <label className="flex flex-col gap-1">Images or videos for this target
+        <input key={stamp} type="file" multiple accept="image/png,image/jpeg,video/mp4" disabled={busy} onChange={event => setPicked({ stamp, files: Array.from(event.target.files ?? []) })} />
+      </label>}
+      <label className="flex gap-2">
+        <input type="checkbox" checked={checked} disabled={busy} onChange={event => setCheckedFor(event.target.checked ? stamp : '')} />
+        I compared this id and chose this target
+      </label>
+      <button className={button + ' self-start'} disabled={busy || !checked || (test && !files.length)}
+        onClick={() => {
+          select('');
+          void prepare(target, test ? files : []);
+        }}>{test ? 'Attach in the test composer' : 'Open target page'}</button>
+    </div>}
+    <ul className="flex flex-col gap-2">
+      {data.preparations.map(item => <li key={item.id} className="flex flex-col gap-1 rounded border p-3">
+        <span className="break-all">{item.at} · {names[item.platform]} · <strong>{item.label}</strong> · {item.target} · {item.profile}
+          {item.files.length > 0 && ' · ' + item.files.join(', ')}</span>
+        <span>{item.status === 'RUNNING' ? 'Running, or interrupted.' : ''} {outcomes[item.reason] ?? 'Harness refused the files: ' + item.reason}</span>
+        {item.tab === 'OPEN' && <span>The tab may still be open in Chrome.</span>}
+        <button className={button + ' self-start'} disabled={busy} onClick={() => clear(item)}>I reviewed this, clear it</button>
+      </li>)}
+    </ul>
+  </>;
+};
+
 export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => {
   const request = useFetch();
   const { data, error: loadError, mutate } = useInventory();
@@ -159,6 +312,7 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
   const [aliases, setAliases] = useState('');
   const [draftId, setDraftId] = useState('');
   const [key, setKey] = useState('');
+  const [expand, setExpand] = useState('');
   const busy = Boolean(step);
 
   async function send(path: string, body: object) {
@@ -180,7 +334,7 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
       setStep('');
     }
   }
-  const refresh = (lists: { profile: string; platform: string }[]) => act('Reading…', async () => {
+  const refresh = (lists: { profile: string; platform: string; expand?: boolean }[]) => act('Reading…', async () => {
     const failed: string[] = [];
     // One list at a time keeps a single background tab open.
     for (const [index, list] of lists.entries()) {
@@ -189,6 +343,13 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
     }
     if (failed.length) throw new Error(failed.join(' '));
   });
+  const prepare = (target: Target, files: File[]) => act('Preparing the target in Chrome…', async () => send('compose',
+    { key: target.key, target: target.target, checked: true, files: await Promise.all(files.map(hashed)) }));
+  const preview = (entry: { platform: string; profile: string; handle: string }, file: File) => act('Opening the preview in Chrome…', async () => send('compose/preview',
+    { ...entry, checked: true, files: [await hashed(file)] }));
+  const clear = (item: Preparation) => {
+    void act('Saving the review…', () => send('compose/clear', { id: item.id, reviewed: item.reason }));
+  };
   const addBrand = (value: string, other: string[]) => act('Saving the brand…', async () => {
     await send('inventory/brands', { name: value, aliases: other });
     setName('');
@@ -211,7 +372,7 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-xl font-semibold">Managed accounts</h2>
-      <p>Reads the account lists each Chrome profile can see. It never clicks, switches accounts or publishes. A confirmed brand gives no permission to post.</p>
+      <p>Reads the account lists each Chrome profile can see. It never switches accounts or publishes, and presses nothing unless you ask for the full list below. A confirmed brand gives no permission to post.</p>
       {error && <p role="alert">{error}</p>}
       <div role="status">{step}</div>
       <button className={button + ' self-start'} disabled={busy || !profiles.length}
@@ -251,8 +412,13 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
             <div className="flex flex-col gap-2 p-2">
               {scan && <span>Last attempt {scan.attempted}{scan.succeeded && scan.succeeded !== scan.attempted && ` · last successful read ${scan.succeeded}`}</span>}
               {scan?.gaps.map(gap => <span key={gap}>{gapMessages[gap] ?? gap}</span>)}
+              {data.expandable.includes(platform) && <label className="flex gap-2">
+                <input type="checkbox" checked={expand === profile} disabled={busy} onChange={event => setExpand(event.target.checked ? profile : '')} />
+                For the next refresh, press “Show all (20)” once to read the full list
+              </label>}
               <button className={button + ' self-start'} disabled={busy || !profiles.includes(profile)}
-                onClick={() => void refresh([{ profile, platform }])}>Refresh {names[platform]}</button>
+                onClick={() => void refresh([{ profile, platform, ...(data.expandable.includes(platform) && expand === profile ? { expand: true } : {}) }])
+                  .then(() => setExpand(''))}>Refresh {names[platform]}</button>
               <ul className="flex flex-col gap-2">
                 {targets.map(target => <TargetRow key={target.key} target={target} brands={data.brands} busy={busy} decide={decide} />)}
               </ul>
@@ -260,6 +426,9 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
           </details>;
         })}
       </div>)}
+
+      {data.enterable.length > 0 && <PreviewSection data={data} busy={busy} profiles={profiles} preview={preview} />}
+      {data.composer && <ComposerSection data={data} busy={busy} prepare={prepare} clear={clear} />}
 
       <h3 className="font-semibold">Intended target of a draft</h3>
       <p>Saves where a draft is meant to go. It opens no page and sends nothing.</p>

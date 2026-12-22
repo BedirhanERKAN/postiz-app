@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, openDatabase } from './workflow';
 import { fold, socialSites } from './discovery';
 import type { Found, Reading } from './discovery';
+import type { Choice, Prepared } from './composer';
 
 type Scan = {
   profile: string; platform: string; parent: string | null; status: Reading['status'];
@@ -11,10 +12,16 @@ type Target = Found & { key: string; profile: string; platform: string; parent: 
 type Alias = { alias: string; name: string; brand: string };
 type Decision = { key: string; brand: string; status: 'CONFIRMED' | 'REJECTED' };
 type Association = { draft: string; key: string; brand: string; revision: string };
+type Preparation = { id: string; key: string; label: string; target: string; profile: string; platform: string; files: string;
+  status: Prepared['status'] | 'RUNNING'; reason: string; tab: Prepared['tab']; at: string };
 export type DraftChannel = { id: string; revision: string; provider: string; internalId: string; handle: string | null };
 
 // Reads older than a day need a refresh before anyone decides on them.
 const staleMs = 24 * 60 * 60 * 1000;
+// Preparing a post needs a target from a read this recent.
+const freshMs = 15 * 60 * 1000;
+// Longer than the slowest preparation.
+const prepareMs = 30 * 60 * 1000;
 // Longer than the slowest possible read, so only a crashed one is taken over.
 const lockMs = 10 * 60 * 1000;
 
@@ -90,6 +97,13 @@ export function inventory(file: string, now = () => Date.now()) {
       org TEXT NOT NULL, draft TEXT NOT NULL, key TEXT NOT NULL, brand TEXT NOT NULL, revision TEXT NOT NULL,
       operator TEXT NOT NULL, decided TEXT NOT NULL, PRIMARY KEY (org, draft)
     );
+    CREATE TABLE IF NOT EXISTS inventory_preparations (
+      id TEXT PRIMARY KEY, org TEXT NOT NULL, key TEXT NOT NULL, label TEXT NOT NULL, target TEXT NOT NULL,
+      profile TEXT NOT NULL, platform TEXT NOT NULL, files TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+      tab TEXT NOT NULL, operator TEXT NOT NULL, at TEXT NOT NULL, cleared TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS inventory_one_preparation ON inventory_preparations (org, platform, target)
+      WHERE cleared IS NULL AND status IN ('RUNNING', 'REVIEW', 'PREPARED');
   `);
   const time = () => new Date(now()).toISOString();
   function atomic<T>(operation: () => T) {
@@ -231,6 +245,44 @@ export function inventory(file: string, now = () => Date.now()) {
           operator = excluded.operator, decided = excluded.decided
       `).run(org, draft.id, key, target.brand, draft.revision, operator, time());
     }),
+    // The person names the exact id they compared. A preparation is stored before the browser is
+    // used, and one whose outcome is open blocks the same account in every profile until the person has reviewed it.
+    reserve: (org: string, key: string, id: string, files: Choice[], operator: string) => atomic(() => {
+      const { target } = known(org, key);
+      if (!socialSites.get(target.platform)?.home) throw new Error('PLATFORM_MISMATCH');
+      if (target.target !== id) throw new Error('TARGET_CHANGED');
+      if (target.state !== 'SEEN' || now() - Date.parse(target.last) > freshMs) throw new Error('TARGET_STALE');
+      if (db.prepare("SELECT id FROM inventory_preparations WHERE org = ? AND platform = ? AND target = ? AND cleared IS NULL AND status IN ('RUNNING', 'REVIEW', 'PREPARED')")
+        .get(org, target.platform, target.target)) throw new Error('PREPARATION_OPEN');
+      const run = randomUUID();
+      db.prepare(`
+        INSERT INTO inventory_preparations (id, org, key, label, target, profile, platform, files, status, reason, tab, operator, at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RUNNING', 'OUTCOME_UNCERTAIN', 'OPEN', ?, ?)
+      `).run(run, org, key, target.label, target.target, target.profile, target.platform, JSON.stringify(files.map(file => file.name)), operator, time());
+      return { run, target };
+    }),
+    // An account the owner typed. Its proof is the signed-in account that the site shows during the run.
+    reserveEntered: (org: string, profile: string, platform: string, handle: string, files: Choice[], operator: string) => atomic(() => {
+      const target = { platform, profile, target: 'handle:' + handle, handle, label: handle };
+      if (db.prepare("SELECT id FROM inventory_preparations WHERE org = ? AND platform = ? AND target = ? AND cleared IS NULL AND status IN ('RUNNING', 'REVIEW', 'PREPARED')")
+        .get(org, platform, target.target)) throw new Error('PREPARATION_OPEN');
+      const run = randomUUID();
+      db.prepare(`
+        INSERT INTO inventory_preparations (id, org, key, label, target, profile, platform, files, status, reason, tab, operator, at)
+        VALUES (?, ?, '', ?, ?, ?, ?, ?, 'RUNNING', 'OUTCOME_UNCERTAIN', 'OPEN', ?, ?)
+      `).run(run, org, handle, target.target, profile, platform, JSON.stringify(files.map(file => file.name)), operator, time());
+      return { run, target };
+    }),
+    settle(run: string, { status, reason, tab }: Prepared) {
+      db.prepare("UPDATE inventory_preparations SET status = ?, reason = ?, tab = ? WHERE id = ? AND status = 'RUNNING'").run(status, reason, tab, run);
+    },
+    // The row stays as a record. A running one can only be put aside after the longest possible run.
+    clear(org: string, run: string, reviewed: string, operator: string) {
+      if (!db.prepare(`
+        UPDATE inventory_preparations SET cleared = ? WHERE org = ? AND id = ? AND reason = ? AND cleared IS NULL
+          AND (status != 'RUNNING' OR at < ?)
+      `).run(time() + ' ' + operator, org, run, reviewed, new Date(now() - prepareMs).toISOString()).changes) throw new Error('RESET_REFUSED');
+    },
     view(org: string, drafts: DraftChannel[]) {
       const { scans, brands, aliases, rows } = read(org);
       const loose = new Map<string, typeof rows>();
@@ -245,7 +297,14 @@ export function inventory(file: string, now = () => Date.now()) {
           stale: rows.some(row => row.profile === profile && row.platform === platform && row.state === 'STALE'),
           observed: rows.filter(row => row.profile === profile && row.platform === platform && row.state !== 'NOT_SEEN').length,
         })),
-        targets: rows,
+        targets: rows.map(row => ({ ...row, preparable: row.state === 'SEEN' && now() - Date.parse(row.last) <= freshMs &&
+          Boolean(socialSites.get(row.platform)?.home?.(row.target)) })),
+        preparations: (db.prepare(`
+          SELECT id, key, label, target, profile, platform, files, status, reason, tab, at FROM inventory_preparations
+          WHERE org = ? AND cleared IS NULL ORDER BY at DESC
+        `).all(org) as Preparation[])
+          // An open one always stays visible, because it blocks its account until it is cleared.
+          .filter((row, index) => index < 20 || ['RUNNING', 'REVIEW', 'PREPARED'].includes(row.status)).map(row => ({ ...row, files: JSON.parse(row.files) as string[] })),
         brands: brands.map(brand => ({ ...brand,
           aliases: aliases.filter(item => item.brand === brand.id && item.name !== brand.name).map(item => item.name) })),
         // Names that agree on two or more platforms and have no brand yet.

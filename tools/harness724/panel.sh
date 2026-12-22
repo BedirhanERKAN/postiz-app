@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the Harness 724 panel alone on this computer: panel.sh offline | local
+# Runs the Harness 724 panel alone on this computer: panel.sh offline | local | composer
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode="${1:-offline}"
-[[ "$mode" == offline || "$mode" == local ]] || { echo "Usage: panel.sh offline|local" >&2; exit 2; }
-[[ "$mode" == offline || "$(uname)" == Darwin ]] || { echo "Local mode needs the owner's Mac." >&2; exit 2; }
+[[ "$mode" == offline || "$mode" == local || "$mode" == composer ]] || { echo "Usage: panel.sh offline|local|composer" >&2; exit 2; }
+[[ "$mode" == offline || "$(uname)" == Darwin ]] || { echo "This mode needs the owner's Mac." >&2; exit 2; }
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo "Node 24 or later is needed." >&2; exit 2; }
 : "${POSTIZ_HARNESS724_SCHEMA_ROOT:?Set the absolute path to the trusted Harness 724 checkout}"
 export H724_TEST_BUILD

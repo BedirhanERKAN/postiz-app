@@ -133,7 +133,8 @@ const onMac = operation => onPlatform('darwin', operation);
 
 test('every inventory route needs the mode, an admin and no impersonation', async () => {
   const routes = [['inventory/refresh', { profile: 'Synthetic A', platform: 'facebook' }], ['inventory/brands', { name: 'Kurgu' }],
-    ['inventory/decide', { key: 'k', brand: 'b', decision: 'confirm' }], ['draft-fb/target', { key: 'k', revision }]];
+    ['inventory/decide', { key: 'k', brand: 'b', decision: 'confirm' }], ['compose', { key: 'k', target: 't', checked: true }], ['compose/clear', { id: 'i', reviewed: 'r' }],
+    ['compose/preview', { profile: 'p', platform: 'instagram', handle: 'kurgu', checked: true, files: [] }], ['draft-fb/target', { key: 'k', revision }]];
   for (const [headers, status] of [[{}, 403], [{ 'x-fixture-user': 'reader' }, 403], [{ ...admin, 'x-fixture-org': 'elsewhere' }, 403], [{ ...admin, impersonate: 'x' }, 403]]) {
     await refused(await get(headers), status);
     for (const [path, body] of routes) await refused(await post(path, body, headers), status);
@@ -195,6 +196,16 @@ test('offline: lists, brand review and draft target work end to end without send
 
   const other = await ok(await get({ ...admin, 'x-fixture-org': 'tenant-b' }));
   assert.deepEqual([other.targets, other.brands, other.scans, other.drafts], [[], [], [], []]);
+});
+
+test('offline: the full list needs a request of its own, and nothing can be prepared', async () => {
+  const view = await ok(await post('inventory/refresh', { profile: 'Synthetic A', platform: 'linkedin', expand: true }));
+  assert.deepEqual([view.scans[0].observed, view.scans[0].total, view.scans[0].gaps, view.composer], [20, 20, ['ROLE_UNPROVEN'], null]);
+  assert.equal((await ok(await refresh('Synthetic A', 'linkedin'))).scans[0].observed, 4);
+  const [target] = view.targets;
+  await refused(await post('compose', { key: target.key, target: target.target, checked: true }), 404);
+  await refused(await post('compose/clear', { id: 'x', reviewed: 'x' }), 404);
+  await refused(await post('compose/preview', { profile: 'Synthetic A', platform: 'instagram', handle: 'kurgu', checked: true, files: [] }), 404);
 });
 
 test('bad input, unknown profiles and duplicate refreshes are refused', async () => {
@@ -279,6 +290,18 @@ test('the panel shows grouped lists, counts, gaps, review controls and the unsen
   assert.match(html, /Remove brand/);
   const counted = view.scans.map(scan => scan.platform === 'facebook' ? { ...scan, status: 'COMPLETE', total: 9 } : scan);
   assert.match(render({ ...view, scans: counted }), /Facebook Pages: All 9 counted by the page/);
+  // Offline mode has no composer. Local mode names the chosen target and only the test composer takes files.
+  assert.match(html, /press “Show all \(20\)” once/);
+  assert.doesNotMatch(html, /Prepare a post for a target/);
+  const run = { id: 'r', key: target.key, label: 'Örnek Kahve', target: target.target, profile: 'Synthetic A', platform: 'facebook', files: [],
+    status: 'HANDOFF', reason: 'COMPOSER_UNKNOWN', tab: 'OPEN', at: revision };
+  html = render({ ...view, composer: 'open', enterable: ['instagram'], preparations: [run] });
+  assert.match(html, /Exact Instagram accounts name/);
+  assert.match(html, /Open preview, do not share/);
+  assert.match(html, /No file is given to these sites/);
+  assert.match(html, /is not verified, so no file was given to it/);
+  assert.match(html, /The tab may still be open in Chrome/);
+  assert.match(render({ ...view, composer: 'test' }), /All accounts there are fictional/);
   html = render({ ...view, scans: view.scans.map(scan => ({ ...scan, stale: true })) });
   assert.match(html, /Facebook Pages: 9 from an out-of-date read/);
   assert.doesNotMatch(html, /All 9/);

@@ -17,6 +17,7 @@ type Peer = {
 
 type Client = Peer & {
   getServerVersion(): { name: string } | undefined;
+  listTools(): Promise<{ tools: { name: string }[] }>;
   callTool(request: { name: string; arguments: Record<string, unknown> }, schema?: undefined,
     options?: { timeout: number }): Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> & { error?: { code?: unknown } } }>;
 };
@@ -30,6 +31,10 @@ async function withClient<T>(root: string, transport: unknown, timeout: number, 
     await client.connect(transport);
     if (client.getServerVersion()?.name !== 'browser-assistants') throw new Error('HARNESS_IDENTITY');
     return await operation(async (tool, args) => {
+      // Harness lists the upload tool only while the owner's policy grants a file.
+      if (tool === 'upload_file' && !(await client.listTools()).tools.some(item => item.name === 'browser_upload_file')) {
+        throw Object.assign(new Error('MCP_REFUSED'), { code: 'UPLOAD_UNAVAILABLE' });
+      }
       const result = await client.callTool({ name: 'browser_' + tool, arguments: args }, undefined, { timeout });
       if (result.isError || !result.structuredContent) {
         // Keep only the Harness error code. Its message can quote page or profile data.
@@ -47,11 +52,13 @@ async function withClient<T>(root: string, transport: unknown, timeout: number, 
 // MCP SDK passes it HOME, PATH and similar basics, never the Postiz environment.
 export async function withMacHarness<T>(root: string, operation: (call: Mcp) => Promise<T>) {
   const { StdioClientTransport } = createRequire(resolve(root, 'package.json'))('@modelcontextprotocol/sdk/client/stdio.js') as {
-    StdioClientTransport: new (options: { command: string; args: string[]; cwd: string; stderr: 'ignore' }) => unknown;
+    StdioClientTransport: new (options: { command: string; args: string[]; cwd: string; stderr: 'ignore'; env?: Record<string, string> }) => unknown;
   };
   const transport = new StdioClientTransport({
     command: process.env.POSTIZ_HARNESS724_NODE || process.execPath,
     args: [resolve(root, 'server/stdio.mjs'), 'postiz'], cwd: root, stderr: 'ignore',
+    // Only for a Harness that does not use its installed location, such as the test one.
+    ...(process.env.POSTIZ_HARNESS724_UPLOAD_SOCKET ? { env: { BROWSER_ASSISTANTS_UPLOAD_SOCKET: process.env.POSTIZ_HARNESS724_UPLOAD_SOCKET } } : {}),
   });
   // The stdio client itself gives up on the gateway after 70 seconds.
   return withClient(root, transport, 75000, call => operation(async (tool, args) => {
@@ -75,9 +82,9 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   const connections = new Map([...accounts.keys()].map(name => [name, randomUUID()]));
   const tabs = new Map<string, number>();
-  const pages = new Map<unknown, { profile: string; closed?: boolean; page: NonNullable<ReturnType<typeof socialPage>> }>();
+  const pages = new Map<unknown, { profile: string; address: unknown; closed?: boolean; page: NonNullable<ReturnType<typeof socialPage>> }>();
   const server = createMcpServer(async (tool, args) => {
-    if (tool === 'health') return { status: 'ready', profiles: [...accounts.keys()] };
+    if (tool === 'health') return { status: 'ready', profiles: [...accounts.keys()], accessMode: 'etkileşim' };
     const profile = String(args.profile);
     if (!accounts.has(profile)) throw new Error('PROFILE_UNAVAILABLE');
     const url = origin + '/compose';
@@ -94,7 +101,7 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
     const page = tool === 'new_tab' && args.active === false ? socialPage(profile, String(args.url)) : undefined;
     if (page) {
       const tabId = 100 + pages.size;
-      pages.set(tabId, { profile, page });
+      pages.set(tabId, { profile, address: args.url, page });
       return { ...identity, url: page.url, tabId, owned: true };
     }
     const open = pages.get(args.tabId);
@@ -102,13 +109,18 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
       open.closed = true;
       return { ...identity, closed: true, tabId: args.tabId };
     }
+    if (open?.profile === profile && !open.closed && tool === 'scroll') return { ...identity, scrolled: true };
+    if (open?.profile === profile && !open.closed && tool === 'click' && args.ref === 'expand') {
+      open.page = socialPage(profile, String(open.address), true)!;
+      return { ...identity, clicked: true };
+    }
     if (open?.profile === profile && !open.closed && tool === 'snapshot') {
       const text = open.page.lines.join('\n');
       return { ...identity, url: open.page.url, snapshotId: randomUUID(), text: text.slice(0, Number(args.maxChars)), textOffset: 0,
         hasMoreText: text.length > Number(args.maxChars), canContinue: false, elements: open.page.elements, limitations: {} };
     }
     throw new Error('FIXTURE_OPERATION_DENIED');
-  }, { mode: 'salt-okuma' });
+  }, { mode: 'etkileşim' });
   try {
     await server.connect(serverTransport);
     return await withClient(root, clientTransport, 5000, operation);

@@ -63,3 +63,19 @@ test('panel: it serves a loadable page and refreshes the three pilot lists', asy
     [['facebook', 'PARTIAL', 9, null], ['linkedin', 'PARTIAL', 4, 20], ['youtube', 'PARTIAL', 22, null]]);
   assert.equal(view.targets.length, 35);
 });
+
+test('panel: composer mode serves the fictional site on its own port and still needs a Mac', async () => {
+  const child = spawn(process.execPath, [join(__dirname, 'panel.cjs'), 'composer'], { stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, POSTIZ_HARNESS724_PANEL_HOME: home, POSTIZ_HARNESS724_PANEL_PORT: '0', POSTIZ_HARNESS724_TEST_COMPOSER_PORT: '0' } });
+  try {
+    let text = '';
+    for await (const chunk of child.stdout) if (/Stop with/.test(text += chunk)) break;
+    const [, own, secret] = /(http:\S+)\/\?key=(\w+)/.exec(text);
+    const [, site] = /active accounts: (\S+)\//.exec(text);
+    assert.notEqual(site, own);
+    assert.match(await (await fetch(site + '/composer/youtube')).text(), /type="file"/);
+    const entry = await fetch(own + '/?key=' + secret, { redirect: 'manual' });
+    const response = await fetch(own + '/harness724/inventory', { headers: { cookie: entry.headers.get('set-cookie').split(';')[0] } });
+    assert.equal(response.status, process.platform === 'darwin' ? 200 : 403);
+  } finally { child.kill(); }
+});

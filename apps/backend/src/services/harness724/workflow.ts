@@ -7,7 +7,7 @@ export type Job = {
   org: string; draft: string; integration: string; revision: string;
   account: string; profile: string; content: string; media: Asset[]; handoff?: boolean;
 };
-export type Tool = 'health' | 'new_tab' | 'snapshot' | 'get_state' | 'list_tabs' | 'scroll' | 'close_tab';
+export type Tool = 'health' | 'new_tab' | 'snapshot' | 'get_state' | 'list_tabs' | 'scroll' | 'close_tab' | 'click' | 'upload_file';
 export type Mcp = (tool: Tool, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 type Evidence = { account: string; permalink: string; post: string; fingerprint: string };
 type Run = {

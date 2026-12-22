@@ -49,7 +49,7 @@ test('discovery: the fictional 9 Facebook, 22 YouTube and 4 of 20 LinkedIn targe
   await withLocalHarness(root, async call => {
     const run = platform => discover(platform, 'Synthetic A', call, async () => {});
     const pages = await run('facebook');
-    assert.deepEqual([pages.status, pages.targets.length, pages.total, pages.gaps], ['PARTIAL', 9, null, ['LOAD_NOT_PERMITTED', 'TOTAL_NOT_STATED']]);
+    assert.deepEqual([pages.status, pages.targets.length, pages.total, pages.gaps], ['PARTIAL', 9, null, ['TOTAL_NOT_STATED']]);
     assert.equal(pages.targets.some(item => item.label === 'Örnek Öneri'), false);
     assert.deepEqual([pages.targets[0].target, pages.targets[8].target], ['id:900000000001', 'handle:kurgu.sahtegunesturizm']);
 
@@ -237,6 +237,10 @@ test('discovery: long text is continued in bounded segments and a cut page is ne
     const cut = await read('facebook', chrome([page('facebook', ['Pages you manage (2)', ...list.lines], list.elements, change)]));
     assert.deepEqual([cut.status, cut.gaps], ['PARTIAL', ['PAGE_CUT']], JSON.stringify(change).slice(0, 60));
   }
+  // Harness 1.1.0 names no next segment when it cuts the text.
+  const long = ['Tüm kanallar', ...Array.from({ length: 1400 }, (_, index) => ['Kurgu Kanal ' + index, '@kurgukanal' + index, 'Abone yok']).flat()].join('\n').slice(0, 40000);
+  const silent = await read('youtube', chrome([], { snapshot: () => ({ ...identity, url: 'https://www.youtube.com/account', text: long, elements: [], truncated: true }) }));
+  assert.ok(silent.gaps.includes('PAGE_CUT'));
   const stale = await read('facebook', chrome([], { snapshot: args => args.snapshotId ? refuse('STALE_SNAPSHOT')
     : { ...identity, snapshotId: 'first', text: parts[0], hasMoreText: true, canContinue: true } }));
   assert.ok(stale.gaps.includes('PAGE_CUT'));
@@ -351,6 +355,109 @@ test('pilot: the LinkedIn Manage section gives 4 of 20 and no admin rights, and 
     assert.deepEqual((await at(['Yönet', ...names], address)).gaps, ['PAGE_REDIRECTED'], address);
   }
   assert.deepEqual((await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar'], [], { url: facebook + '/pages/?category=liked' })]))).gaps, ['PAGE_REDIRECTED']);
+});
+
+// The Manage section with 4 of 20 companies, and the dialog that its button opens.
+const company = index => 'https://www.linkedin.com/company/kurgu-' + index + '/';
+const listed = Array.from({ length: 20 }, (_, index) => index === 19 ? 'Kurgu 5' : 'Kurgu ' + index);
+function manage(change = {}) {
+  const { names = listed, address = company, more = [], label = 'Tümünü göster (20)', opener = {}, dialog = 'Yönet (20)', title = 'Yönet (20)' } = change;
+  const four = listed.slice(0, 4);
+  const lines = ['Yönet', ...four, label, 'Advertise on LinkedIn', 'Akış Şirketi'];
+  const elements = [...four.map((name, index) => link(name, company(index))), { ...button(label), ref: 'e5', ...opener }, link('Akış Şirketi', 'https://www.linkedin.com/company/akis/')];
+  const url = 'https://www.linkedin.com/feed/foryou/';
+  const closed = page('linkedin', lines, elements, { url });
+  const open = page('linkedin', [...lines, title, ...names], [...elements, ...(dialog ? [{ role: 'dialog', name: dialog }] : []),
+    ...names.flatMap((name, index) => [link(name, address(index)), link(name, address(index))]), ...more], { url });
+  let pressed = false;
+  return chrome([], { snapshot: () => ({ profile: 'İş', browserId: 'browser-1', connectionId: 'connection-1', url, snapshotId: 'now',
+    text: (pressed ? open : closed).lines.join('\n'), elements: (pressed ? open : closed).elements }),
+    click: () => { pressed = true; return { clicked: true }; }, ...change.tools });
+}
+const expanded = session => discover('linkedin', 'İş', session.call, async () => {}, true);
+const presses = session => session.calls.filter(item => item.tool === 'click');
+
+test('expand: one allowed press reads all 20 companies with their own ids', async () => {
+  const session = manage({ more: [link('Akış Şirketi', 'https://www.linkedin.com/company/akis/'), link('Yabancı', company('yabanci'))] });
+  const result = await expanded(session);
+  assert.deepEqual([result.status, result.total, result.targets.length, result.gaps], ['PARTIAL', 20, 20, ['ROLE_UNPROVEN']]);
+  // Two companies called "Kurgu 5" stay apart, and picture and name links are one entry.
+  assert.deepEqual(result.targets.filter(item => item.label === 'Kurgu 5').map(item => item.target), ['handle:kurgu-5', 'handle:kurgu-19']);
+  assert.deepEqual(presses(session).map(item => item.args), [{ profile: 'İş', tabId: 7, snapshotId: 'now', ref: 'e5' }]);
+  assert.equal(session.tools().at(-1), 'close_tab');
+  // Notification counts between names are no entries, and feed posts that load meanwhile do not matter.
+  const busy = manage({ names: listed.flatMap((name, index) => index === 3 ? [name, '2 bildirim'] : [name]), address: index => company(index > 4 ? index - 1 : index),
+    more: [{ role: 'button', name: 'Takip et' }] });
+  assert.equal((await expanded(busy)).targets.length, 20);
+  // Without the request nothing is pressed.
+  const plain = manage();
+  assert.equal((await read('linkedin', plain)).targets.length, 4);
+  assert.equal(presses(plain).length, 0);
+});
+
+// Confirmed on a Mac: the dialog comes first, ends with "Kapat", and the section under it is still there.
+test('pilot: only the dialog of the LinkedIn double list is read', async () => {
+  const names = Array.from({ length: 20 }, (_, index) => 'Kurgu ' + index);
+  const four = names.slice(0, 4);
+  const url = 'https://www.linkedin.com/feed/foryou/';
+  const under = { lines: ['Yönet', ...four, 'Tümünü göster (20)', 'Advertise on LinkedIn', 'Akış Şirketi'],
+    elements: [...four.map((name, index) => link(name, company(index))), { ...button('Tümünü göster (20)'), ref: 'e5' }, link('Akış Şirketi', company('akis'))] };
+  const read20 = async (inside, more = {}) => {
+    let pressed = false;
+    const at = () => pressed
+      ? { lines: ['Yönet (20)', ...inside, 'Kapat', ...under.lines], elements: [{ role: 'dialog', name: 'Yönet (20)' }, ...inside.map(name => link(name, company(names.indexOf(name)))), button('Kapat'), ...under.elements] }
+      : under;
+    const session = chrome([], { snapshot: () => ({ profile: 'İş', browserId: 'browser-1', connectionId: 'connection-1', url, snapshotId: 'now', text: at().lines.join('\n'), elements: at().elements }),
+      click: () => { pressed = true; return { clicked: true }; }, ...more });
+    return { result: await expanded(session), session };
+  };
+  const { result, session } = await read20(names);
+  assert.deepEqual([result.status, result.total, result.gaps], ['PARTIAL', 20, ['ROLE_UNPROVEN']]);
+  assert.deepEqual(result.targets.map(item => [item.label, item.target]), names.map((name, index) => [name, 'handle:kurgu-' + index]));
+  assert.equal(presses(session).length, 1);
+  // The four entries under the dialog never fill up a dialog that lacks them or any other entry.
+  for (const inside of [names.slice(0, 16), names.slice(4), names.slice(0, 19), []]) {
+    const { result: short } = await read20(inside);
+    assert.deepEqual([short.targets.length, short.gaps.includes('EXPAND_UNPROVEN')], [4, true], String(inside.length));
+  }
+});
+
+test('expand: any other button, a link or a read-only profile is never pressed', async () => {
+  for (const label of ['Tümünü göster (21)', 'Show all 20', 'Show all (20) pages', 'Tümünü göster']) {
+    const session = manage({ label });
+    assert.equal((await expanded(session)).targets.length, 4, label);
+    assert.equal(presses(session).length, 0, label);
+  }
+  assert.equal(presses(manage({ label: 'Show all (20)' })).length, 0);
+  for (const opener of [{ role: 'link', href: 'https://www.linkedin.com/manage/' }, { disabled: true }, { ref: undefined }]) {
+    const session = manage({ opener });
+    assert.ok((await expanded(session)).gaps.includes('EXPAND_UNAVAILABLE'));
+    assert.equal(presses(session).length, 0);
+  }
+  const readOnly = manage({ tools: { health: () => ({ status: 'ready', profiles: ['İş'], accessMode: 'etkileşim', profilePolicies: { 'İş': { accessMode: 'salt-okuma' } } }) } });
+  assert.ok((await expanded(readOnly)).gaps.includes('EXPAND_NOT_PERMITTED'));
+  assert.equal(presses(readOnly).length, 0);
+  for (const [code, gap] of [['READ_ONLY', 'EXPAND_NOT_PERMITTED'], ['COMMAND_TIMEOUT_UNCERTAIN', 'EXPAND_UNCERTAIN']]) {
+    const session = manage({ tools: { click: () => refuse(code) } });
+    const result = await expanded(session);
+    assert.deepEqual([result.targets.length, result.gaps.includes(gap), presses(session).length], [4, true, 1], code);
+  }
+});
+
+test('expand: a dialog that is not provably the same list changes nothing', async () => {
+  for (const change of [{ dialog: '' }, { address: index => company('baska-' + index) },
+    { names: [...listed, 'Kurgu 20'] }, { names: ['Yabancı 1', 'Yabancı 2'], address: index => company('yabanci-' + index) }]) {
+    const result = await expanded(manage(change));
+    assert.deepEqual([result.targets.length, result.gaps.includes('EXPAND_UNPROVEN'), result.gaps.includes('LIST_COLLAPSED')], [4, true, true], JSON.stringify(change));
+  }
+  // Fewer than counted, or a dialog that also holds suggestions, is not the managed list.
+  const mixed = heading => ({ names: [...listed.slice(0, 17), heading, 'Yabancı 1', 'Yabancı 2', 'Yabancı 3'],
+    address: index => index === 17 ? 'https://www.linkedin.com/feed/' : company(index) });
+  for (const change of [{ names: listed.slice(0, 12) }, { title: 'Yönet (21)' }, { title: 'Yönettiğin sayfalar' }, { title: 'Yönet' },
+    ...['Önerilen sayfalar', 'Bunlar da ilgini çekebilir', 'Takip edilen sayfalar', 'Ziyaret et'].map(mixed)]) {
+    const result = await expanded(manage(change));
+    assert.deepEqual([result.targets.length, result.gaps.includes('EXPAND_UNPROVEN')], [4, true], JSON.stringify(change));
+  }
 });
 
 test('pilot: a lost, closed or foreign tab is never closed by number and its contents are dropped', async () => {
