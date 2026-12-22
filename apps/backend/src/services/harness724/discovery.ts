@@ -120,7 +120,8 @@ export const socialSites = new Map<string, Site>([
     url: 'https://www.instagram.com/', providers: ['instagram', 'instagram-standalone'],
     composer: {
       account: 'https://www.instagram.com/accounts/edit/', url: 'https://www.instagram.com/', paths: /^\/(?:create\/[a-z]+\/?)?$/,
-      open: [/^(?:new post|yeni gonderi|(?:new post|yeni gonderi)?(?:create|olustur))$/, /^(?:post|gonderi)$/],
+      // The Turkish menu entry's icon and text are read together as "GönderiGönderi".
+      open: [/^(?:new post|yeni gonderi|(?:new post|yeni gonderi)?(?:create|olustur))$/, /^(?:post|gonderi|gonderigonderi)$/],
       dialog: /^(?:create new post|yeni gonderi olustur)/, preview: /^(?:crop|kirp)/, next: /^(?:next|ileri)$/,
     },
     identify: url => {

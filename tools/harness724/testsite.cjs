@@ -73,7 +73,7 @@ const scripts = {
   '/instagram.js': `const portal = document.getElementById('portal'), menu = document.getElementById('menu');
   document.getElementById('create').addEventListener('click', event => {
     event.preventDefault();
-    menu.innerHTML = '<div><a href="#" id="post">Gönderi</a></div><div><a href="#">Reels videosu</a></div>';
+    menu.innerHTML = '<div><a href="#" id="post">GönderiGönderi</a></div><div><a href="#">Reels videosu</a></div>';
     document.getElementById('post').addEventListener('click', event => {
       event.preventDefault();
       menu.replaceChildren();

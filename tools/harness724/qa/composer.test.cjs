@@ -154,6 +154,26 @@ test('preview: the file goes only to the new dialog field and the run ends at th
   assert.equal(short.count('click'), 1);
 });
 
+test('preview: the menu entry "GönderiGönderi" is pressed only as the one new entry after Create', async () => {
+  const home = [{ ...me(), name: 'Profil' }, { ...create, name: 'Oluştur' }];
+  const double = { ...entry, name: 'GönderiGönderi' };
+  const at = (menu, start = home) => instagram({ home: start, menu, opened: [...start, { role: 'dialog', name: 'Yeni gönderi oluştur' }, media],
+    cropped: [...start, { role: 'dialog', name: 'Kırp' }, { ...next, name: 'İleri' }] });
+  const session = at([...home, double]);
+  assert.equal((await shown(session)).reason, 'PREVIEW_READY');
+  assert.deepEqual(session.calls.filter(item => item.tool === 'click').map(item => item.args.ref), ['create', 'post']);
+  // Two entries, other wording, a link elsewhere, or one that was there before Create are never pressed.
+  for (const [menu, start] of [[[...home, double, { ...double, ref: 'x' }]], [[...home, double, { ...entry, ref: 'x', name: 'Gönderi' }]],
+    [[...home, { ...double, name: 'GönderiGönderiGönderi' }]], [[...home, { ...double, name: 'Gönderi Gönderi' }]], [[...home, { ...double, name: 'GönderiGönderiler' }]],
+    [[...home, { ...double, href: site + 'p/1/' }]], [[...home, double], [...home, double]]]) {
+    const other = at(menu, start);
+    assert.deepEqual([(await shown(other)).reason, other.count('click'), other.count('upload_file')], ['COMPOSER_UNKNOWN', 1, 0], JSON.stringify(menu.slice(2)));
+  }
+  // Without Create nothing is pressed at all.
+  const alone = at([home[0], double], [home[0], double]);
+  assert.deepEqual([(await shown(alone)).reason, alone.count('click')], ['COMPOSER_UNKNOWN', 0]);
+});
+
 test('preview: a dialog that hides the profile link needs a second look at the settings page', async () => {
   const hidden = { opened: [dialog, media], cropped: [{ role: 'dialog', name: 'Crop' }, next] };
   const session = instagram(hidden);
