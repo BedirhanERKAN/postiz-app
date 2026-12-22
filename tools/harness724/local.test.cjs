@@ -133,11 +133,12 @@ function setDraft(providerIdentifier, count) {
     integration: { internalId: 'account-a', name: 'Fixture', providerIdentifier } };
 }
 // Only the platform gate is simulated. HTTP, stdio, schemas, files and SQLite are real.
-async function onMac(operation) {
+async function onPlatform(value, operation) {
   const actual = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { ...actual, value: 'darwin' });
+  Object.defineProperty(process, 'platform', { ...actual, value });
   try { return await operation(); } finally { Object.defineProperty(process, 'platform', actual); }
 }
+const onMac = operation => onPlatform('darwin', operation);
 const get = (path = '', headers = {}) => onMac(() => fetch(url + path, { headers: { ...admin, ...headers } }));
 const send = (bytes, type, change = {}, headers = {}) => onMac(() => fetch(url + '/draft-a/media?' + new URLSearchParams({
   type, size: String(bytes.length), sha256: sha(bytes), ...change,
@@ -156,7 +157,8 @@ test('local mode is refused unless every owner condition holds', async () => {
   process.env.POSTIZ_HARNESS724_MODE = '';
   assert.equal((await get()).status, 404);
   process.env.POSTIZ_HARNESS724_MODE = 'local';
-  assert.equal((await fetch(url, { headers: admin })).status, process.platform === 'darwin' ? 200 : 403);
+  // The same owner request is refused on any other system, whatever computer runs this test.
+  for (const platform of ['linux', 'win32']) assert.equal((await onPlatform(platform, () => fetch(url, { headers: admin }))).status, 403, platform);
   for (const headers of [{ 'x-fixture-user': 'other' }, { 'x-fixture-org': 'member' }, { impersonate: 'someone' },
     { 'x-forwarded-for': '203.0.113.1' }, { forwarded: 'for=203.0.113.1' }]) {
     assert.equal((await get('', headers)).status, 403, JSON.stringify(headers));
@@ -178,7 +180,8 @@ test('profiles come from browser_health through the real stdio client without Po
   assert.deepEqual(calls.map(({ method, params, path }) => ({ method, params, path })),
     [{ method: 'health', params: {}, path: '/api/call' }]);
   assert.equal(calls[0].authorization, 'Bearer ' + token);
-  assert.match(calls[0].session, /^postiz-[a-f0-9]{12}$/);
+  // Harness 1.0.0 builds add a random suffix of either 4 or 12 digits.
+  assert.match(calls[0].session, /^postiz-(?:[a-f0-9]{4}|[a-f0-9]{12})$/);
   if (linux) {
     assert.ok(childEnvironments.length);
     assert.ok(childEnvironments.every(value => value.includes('HOME=') && !/canary|POSTIZ_|DATABASE_URL/.test(value)));

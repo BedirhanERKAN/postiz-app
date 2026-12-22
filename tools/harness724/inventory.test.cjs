@@ -124,11 +124,12 @@ async function refused(response, status, message) {
   if (message) assert.equal((await response.json()).message, message);
 }
 // Only the platform check is simulated.
-async function onMac(operation) {
+async function onPlatform(value, operation) {
   const actual = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { ...actual, value: 'darwin' });
+  Object.defineProperty(process, 'platform', { ...actual, value });
   try { return await operation(); } finally { Object.defineProperty(process, 'platform', actual); }
 }
+const onMac = operation => onPlatform('darwin', operation);
 
 test('every inventory route needs the mode, an admin and no impersonation', async () => {
   const routes = [['inventory/refresh', { profile: 'Synthetic A', platform: 'facebook' }], ['inventory/brands', { name: 'Kurgu' }],
@@ -142,7 +143,7 @@ test('every inventory route needs the mode, an admin and no impersonation', asyn
   for (const [path, body] of routes) await refused(await post(path, body), 404);
   // Local mode also needs the owner's own Mac.
   process.env.POSTIZ_HARNESS724_MODE = 'local';
-  if (process.platform !== 'darwin') await refused(await refresh('İş', 'facebook'), 403);
+  await onPlatform('linux', async () => refused(await refresh('İş', 'facebook'), 403));
   await onMac(async () => {
     await refused(await refresh('İş', 'facebook', { ...admin, 'x-forwarded-for': '203.0.113.1' }), 403);
     await refused(await get({ 'x-fixture-user': 'other' }), 403);
