@@ -159,7 +159,7 @@ test('offline: lists, brand review and draft target work end to end without send
     const { status, observed, total } = view.scans.find(item => item.profile === profile && item.platform === platform);
     return [status, observed, total];
   };
-  assert.deepEqual(scan('Synthetic A', 'facebook'), ['COMPLETE', 9, 9]);
+  assert.deepEqual(scan('Synthetic A', 'facebook'), ['PARTIAL', 9, null]);
   assert.deepEqual(scan('Synthetic A', 'youtube'), ['PARTIAL', 22, null]);
   assert.deepEqual(scan('Synthetic A', 'linkedin'), ['PARTIAL', 4, 20]);
   assert.deepEqual(scan('Synthetic B', 'facebook'), ['BLOCKED', 0, null]);
@@ -217,7 +217,7 @@ test('local: the real stdio client reads one exact profile and stores no page te
     await ok(second);
     const view = await ok(await get());
     assert.deepEqual(view.scans.map(item => [item.profile, item.platform, item.status, item.observed, item.total]),
-      [['İş', 'facebook', 'COMPLETE', 9, 9], ['İş', 'linkedin', 'PARTIAL', 4, 20]]);
+      [['İş', 'facebook', 'PARTIAL', 9, null], ['İş', 'linkedin', 'PARTIAL', 4, 20]]);
     assert.equal(JSON.stringify(view).includes(canary), false);
   });
   for (const address of ['https://www.facebook.com/pages/?category=your_pages', 'https://www.linkedin.com/feed/']) {
@@ -233,7 +233,7 @@ test('local: the real stdio client reads one exact profile and stores no page te
 test('local: refusals and an unavailable gateway are reported without page data', async () => {
   process.env.POSTIZ_HARNESS724_MODE = 'local';
   change.new_tab = () => { throw Object.assign(new Error(), { code: 'DOMAIN_DENIED' }); };
-  change.list_tabs = () => ({ tabs: [] });
+  change.list_tabs = params => ({ profile: params.profile, tabs: [] });
   await onMac(async () => {
     const view = await ok(await refresh('İş', 'youtube'));
     assert.deepEqual([view.scans[0].status, view.scans[0].gaps, view.targets], ['BLOCKED', ['SITE_POLICY_DENIED', 'TAB_NOT_CLOSED'], []]);
@@ -252,7 +252,8 @@ test('the panel shows grouped lists, counts, gaps, review controls and the unsen
   const options = { mode: 'offline', drafts: [], profiles: ['Synthetic A', 'Synthetic B'] };
   const render = inventory => renderToStaticMarkup(createElement(SWRConfig, { value: { fallback: { '/harness724': options, '/harness724/inventory': inventory } } }, createElement(page)));
   let html = render(view);
-  assert.match(html, /Facebook Pages: All 9 counted by the page/);
+  assert.match(html, /Facebook Pages: 9 read, total unknown/);
+  assert.match(html, /Admin rights are not confirmed/);
   assert.match(html, /YouTube channels: 22 read, total unknown/);
   assert.match(html, /LinkedIn Pages: 4 of 20 read/);
   assert.match(html, /The list is collapsed/);
@@ -275,6 +276,8 @@ test('the panel shows grouped lists, counts, gaps, review controls and the unsen
   html = render(await ok(await get()));
   assert.match(html, /Confirmed brand: Örnek Kahve/);
   assert.match(html, /Remove brand/);
+  const counted = view.scans.map(scan => scan.platform === 'facebook' ? { ...scan, status: 'COMPLETE', total: 9 } : scan);
+  assert.match(render({ ...view, scans: counted }), /Facebook Pages: All 9 counted by the page/);
   html = render({ ...view, scans: view.scans.map(scan => ({ ...scan, stale: true })) });
   assert.match(html, /Facebook Pages: 9 from an out-of-date read/);
   assert.doesNotMatch(html, /All 9/);

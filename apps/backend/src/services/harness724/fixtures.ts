@@ -48,22 +48,26 @@ export function socialPage(profile: string, address: string): { url: string; lin
   switch (address) {
     case 'https://www.facebook.com/pages/?category=your_pages':
       if (!first) return { url: origin + '/login/?next=pages', lines: ['Log in'], elements: [button('Log in')] };
+      // The sidebar repeats the first four pages under a numeric address. The last two have an address name.
       return { url: address,
-        lines: ['Pages you manage (9)', ...brands.flatMap(name => [name, '2 notifications', 'Create post']),
-          'Suggested for you', 'Örnek Öneri', 'Follow'],
-        elements: [...brands.map((name, index) => link(name, origin + '/profile.php?id=' + (900000000001 + index))),
+        lines: ['Sayfalar', ...brands.slice(0, 4), 'Yeni Sayfa oluştur', 'Yönettiğin Sayfalar',
+          ...brands.flatMap(name => [name, '2 bildirim', 'Gönderi oluştur']), 'Önerilen Sayfalar', 'Örnek Öneri', 'Takip Et'],
+        elements: [...brands.slice(0, 4).map((name, index) => link(name, origin + '/' + (900000000001 + index))), button('Yeni Sayfa oluştur'),
+          ...brands.flatMap((name, index) => [
+            link(name, origin + (index < 7 ? '/profile.php?id=' + (900000000001 + index) : '/kurgu.' + plain(name))), button('Gönderi oluştur')]),
           link('Örnek Öneri', origin + '/ornekoneri')] };
     case 'https://www.youtube.com/channel_switcher': {
       const names = first ? [...brands, ...Array.from({ length: 13 }, (_, index) => 'Kurgu Kanal ' + (index + 1))] : ['ORNEK KAHVE TV', 'Kurgu Cicekcilik'];
-      return { url: address, elements: names.map(name => button(name + ' @' + plain(name))),
-        lines: ['Your channels', ...names.flatMap(name => [name, '@' + plain(name), '12 subscribers'])] };
+      return { url: origin + '/account', elements: [button('Kanal oluştur'), ...names.map(name => button(name + ' @' + plain(name)))],
+        lines: ['Tüm kanallar', 'Kanallarınızı arayın', 'Kanal oluştur',
+          ...names.flatMap((name, index) => [name, '@' + plain(name), index % 2 ? '13 abone' : 'Abone yok'])] };
     }
     case 'https://www.linkedin.com/feed/':
       if (!first) return { url: address, lines: ["You don't have permission to view this page"], elements: [] };
-      return { url: address,
-        lines: ['My pages (20)', ...brands.slice(0, 4), 'Show all 20 pages', 'Start a post', 'Örnek Akış Sayfası', 'Kurgu gönderi'],
-        elements: [...brands.slice(0, 4).map((name, index) => link(name, origin + '/company/' + (70001 + index) + '/admin/')),
-          button('Show all 20 pages'), link('Örnek Akış Sayfası', origin + '/company/ornek-akis/')] };
+      return { url: origin + '/feed/foryou/',
+        lines: ['Yönet', ...brands.slice(0, 4), 'Tümünü göster (20)', 'Advertise on LinkedIn', 'Örnek Akış Sayfası', 'Kurgu gönderi'],
+        elements: [...brands.slice(0, 4).map(name => link(name, origin + '/company/' + plain(name) + '/')),
+          button('Tümünü göster (20)'), link('Örnek Akış Sayfası', origin + '/company/ornek-akis/')] };
     case 'https://www.instagram.com/':
       return { url: address, lines: ['Kurgu akış'],
         elements: [link('akis.yazari', origin + '/akis.yazari/'), link('Profile', origin + (first ? '/ornekkahve/' : '/kurgu.cicekcilik/'))] };

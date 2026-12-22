@@ -1,0 +1,105 @@
+// The real page and controller on loopback, without the Postiz database. Started by panel.sh.
+// Whoever has the printed link is the panel's only user. Local mode has no drafts, so it only reads lists.
+require('reflect-metadata');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { mkdirSync, readFileSync } = require('node:fs');
+const { createRequire } = require('node:module');
+const { homedir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
+
+const output = process.env.H724_TEST_BUILD;
+const mode = process.argv[2];
+if (!output || !['offline', 'local'].includes(mode)) throw new Error('Run through panel.sh');
+const { Harness724Controller } = require(join(output, 'apps/backend/src/api/routes/harness724.controller.js'));
+const { PrismaService } = require(join(output, 'libraries/nestjs-libraries/src/database/prisma/prisma.service.js'));
+
+const owner = 'panel-owner';
+const org = 'panel';
+const home = resolve(process.env.POSTIZ_HARNESS724_PANEL_HOME || join(homedir(), '.postiz-harness724'));
+mkdirSync(join(home, 'handoff'), { recursive: true, mode: 0o700 });
+Object.assign(process.env, {
+  POSTIZ_HARNESS724_MODE: mode, POSTIZ_HARNESS724_OWNER: owner, POSTIZ_HARNESS724_HANDOFF: join(home, 'handoff'),
+  // Fictional and real accounts never share a file.
+  POSTIZ_HARNESS724_LEDGER: join(home, mode + '.sqlite'),
+});
+
+const draft = (id, providerIdentifier, internalId, image) => ({
+  id, updatedAt: new Date('2026-01-01T00:00:00.000Z'), integrationId: 'channel-' + id, content: 'Synthetic draft', image,
+  integration: { name: 'Synthetic ' + providerIdentifier, providerIdentifier, internalId, profile: null },
+});
+const drafts = mode === 'local' ? [] : [
+  draft('panel-instagram', 'instagram', 'harness724-account-a', JSON.stringify([{ path: 'harness724:pixel.png' }])),
+  draft('panel-facebook', 'facebook', '900000000001', '[]'),
+];
+const visible = where => drafts.filter(item => where.organizationId === org && (!where.id || where.id === item.id) &&
+  where.integration.is.providerIdentifier.in.includes(item.integration.providerIdentifier));
+const database = {
+  userOrganization: { findFirst: async ({ where }) => where.userId === owner && where.organizationId === org ? { id: 'panel' } : null },
+  post: { findFirst: async ({ where }) => visible(where)[0] ?? null, findMany: async ({ where }) => visible(where) },
+};
+
+// Joins the compiled page and its CommonJS dependencies into one script.
+function bundle(entry) {
+  const ids = new Map();
+  const modules = [];
+  const add = file => {
+    if (ids.has(file)) return ids.get(file);
+    const id = modules.length;
+    ids.set(file, id);
+    modules.push('');
+    const source = readFileSync(file, 'utf8');
+    const links = {};
+    for (const [, name] of source.matchAll(/\brequire\(["']([^"']+)["']\)/g)) {
+      // React picks its development or production file at run time. Only the second is sent.
+      if (!/\.development(?:\.js)?$/.test(name)) links[name] = add(createRequire(file).resolve(name));
+    }
+    modules[id] = `[${JSON.stringify(links)},function(module,exports,require){${source}\n}]`;
+    return id;
+  };
+  const [page, react, dom] = [entry, require.resolve('react'), require.resolve('react-dom/client')].map(add);
+  return `(()=>{const process={env:{NODE_ENV:'production'}},list=[${modules.join(',')}],done={};
+const load=id=>{if(!done[id]){const module=done[id]={exports:{}};list[id][1](module,module.exports,name=>load(list[id][0][name]))}return done[id].exports};
+load(${dom}).createRoot(document.getElementById('root')).render(load(${react}).createElement(load(${page}).default))})();`;
+}
+
+const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Harness 724 · ${mode}</title><style>
+body{font:15px/1.5 system-ui;max-width:52rem;margin:2rem auto;padding:0 1rem}section,label,li,details>div,.flex-col{display:flex;flex-direction:column;gap:.6rem}
+li{border:1px solid #bbb;border-radius:6px;padding:.6rem}ul,ol{padding:0;display:grid;gap:.6rem}button{align-self:start;padding:.3rem .7rem}
+[role=alert]{color:#b00020}</style><div id="root"></div><script src="/panel.js"></script></html>`;
+
+async function start() {
+  const script = bundle(join(output, 'apps/frontend/src/app/(app)/(site)/harness724/page.js'));
+  const key = randomBytes(32).toString('hex');
+  const session = randomBytes(32).toString('hex');
+  const same = (value, expected) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) && timingSafeEqual(Buffer.from(value), Buffer.from(expected));
+  let host;
+  class PanelModule {}
+  Module({ controllers: [Harness724Controller], providers: [{ provide: PrismaService, useValue: database }] })(PanelModule);
+  const app = await NestFactory.create(PanelModule, { logger: false });
+  app.use((req, res, next) => {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
+    // Another site or a renamed host must not reach the panel through this browser.
+    if (req.headers.host !== host || (req.method !== 'GET' && req.headers.origin !== 'http://' + host)) return res.status(403).end();
+    if (req.path === '/' && same(req.query.key, key)) {
+      return res.cookie('h724panel', session, { httpOnly: true, sameSite: 'strict' }).redirect(303, '/');
+    }
+    const cookie = (req.headers.cookie ?? '').split(';').map(item => item.trim()).find(item => item.startsWith('h724panel='));
+    if (!same(cookie?.slice('h724panel='.length), session)) return res.status(401).type('text').send('Open the link printed by panel.sh.');
+    if (req.method === 'GET' && req.path === '/') return res.type('html').send(html);
+    if (req.method === 'GET' && req.path === '/panel.js') return res.type('js').send(script);
+    req.user = { id: owner };
+    req.org = { id: org };
+    next();
+  });
+  await app.listen(Number(process.env.POSTIZ_HARNESS724_PANEL_PORT ?? 4724), '127.0.0.1');
+  host = '127.0.0.1:' + app.getHttpServer().address().port;
+  console.log(`Harness 724 panel (${mode}). Open this private link in your browser:\nhttp://${host}/?key=${key}\nSaved lists: ${home}\nStop with Ctrl+C.`);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
+}
+start().catch(error => {
+  console.error('The panel could not start: ' + error.message);
+  process.exitCode = 1;
+});

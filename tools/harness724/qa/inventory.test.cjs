@@ -28,6 +28,7 @@ function chrome(pages, change = {}) {
       return { ...identity, url, snapshotId: 's' + shown, text, textOffset: 0, hasMoreText: false, canContinue: false, elements, limitations: {}, ...rest };
     },
     scroll: () => ({ ...identity, scrolled: true }),
+    get_state: args => ({ ...identity, tabId: args.tabId, url: facebook, owned: true }),
     list_tabs: () => ({ ...identity, tabs: [] }),
     close_tab: args => ({ ...identity, closed: true, tabId: args.tabId }),
     ...change,
@@ -41,16 +42,16 @@ function chrome(pages, change = {}) {
 const read = (platform, session, profile = 'İş') => discover(platform, profile, session.call, async () => {});
 const managed = (names, first = 900001) => ({
   lines: names.flatMap(name => [name, 'Create post']),
-  elements: names.map((name, index) => link(name, `${facebook}/profile.php?id=${first + index}`)),
+  elements: names.flatMap((name, index) => [link(name, `${facebook}/profile.php?id=${first + index}`), button('Create post')]),
 });
 
 test('discovery: the fictional 9 Facebook, 22 YouTube and 4 of 20 LinkedIn targets are read through the real schemas', async () => {
   await withLocalHarness(root, async call => {
     const run = platform => discover(platform, 'Synthetic A', call, async () => {});
     const pages = await run('facebook');
-    assert.deepEqual([pages.status, pages.targets.length, pages.total, pages.gaps], ['COMPLETE', 9, 9, []]);
+    assert.deepEqual([pages.status, pages.targets.length, pages.total, pages.gaps], ['PARTIAL', 9, null, ['LOAD_NOT_PERMITTED', 'TOTAL_NOT_STATED']]);
     assert.equal(pages.targets.some(item => item.label === 'Örnek Öneri'), false);
-    assert.equal(pages.targets[0].target, 'id:900000000001');
+    assert.deepEqual([pages.targets[0].target, pages.targets[8].target], ['id:900000000001', 'handle:kurgu.sahtegunesturizm']);
 
     // The switcher states no total, so 22 is never called all of them.
     const channels = await run('youtube');
@@ -60,8 +61,9 @@ test('discovery: the fictional 9 Facebook, 22 YouTube and 4 of 20 LinkedIn targe
 
     const linkedin = await run('linkedin');
     assert.deepEqual([linkedin.status, linkedin.targets.length, linkedin.total], ['PARTIAL', 4, 20]);
-    assert.deepEqual(linkedin.gaps.sort(), ['ENTRIES_MISSING', 'LIST_COLLAPSED']);
-    assert.deepEqual(linkedin.targets.map(item => item.target), ['id:70001', 'id:70002', 'id:70003', 'id:70004']);
+    assert.deepEqual(linkedin.gaps.sort(), ['ENTRIES_MISSING', 'LIST_COLLAPSED', 'ROLE_UNPROVEN']);
+    assert.deepEqual(linkedin.targets.map(item => item.target),
+      ['handle:ornekkahve', 'handle:kurgucicekcilik', 'handle:isiltiornekoptik', 'handle:hayalifirin']);
 
     for (const platform of ['instagram', 'tiktok']) {
       const own = await run(platform);
@@ -104,8 +106,8 @@ test('discovery: every unbound or redirected snapshot is refused and its content
 });
 
 test('discovery: tab failures are never retried and cleanup closes only owned tabs of this session', async () => {
-  const uncertain = chrome([], { new_tab: () => refuse('ACTION_TIMEOUT'), list_tabs: () => ({ tabs: [
-    { tabId: 9, owned: true, profile: 'İş' }, { tabId: 10, owned: false, profile: 'İş' }, { tabId: 11, owned: true, profile: 'Proje A' }] }) });
+  const uncertain = chrome([], { new_tab: () => refuse('ACTION_TIMEOUT'), list_tabs: () => ({ profile: 'İş', tabs: [
+    { tabId: 9, owned: true }, { tabId: 10, owned: false }] }) });
   const result = await read('facebook', uncertain);
   assert.deepEqual([result.status, result.gaps, result.parent], ['BLOCKED', ['TAB_OUTCOME_UNCERTAIN'], null]);
   assert.deepEqual(uncertain.tools(), ['health', 'new_tab', 'list_tabs', 'close_tab']);
@@ -133,11 +135,11 @@ test('discovery: feed, suggested and followed pages are never managed targets', 
   const unproven = await read('facebook', chrome([page('facebook', [...base, 'Önerilen', 'Follow'], [...list.elements, ...noise])]));
   assert.deepEqual([unproven.status, unproven.targets.length, unproven.gaps], ['PARTIAL', 2, ['UNPROVEN_ENTRIES']]);
 
-  // A LinkedIn company link without the admin address is somebody else's page.
+  // A company outside the managed section is somebody else's page, whatever its address.
   const company = 'https://www.linkedin.com/company/';
-  const linkedin = await read('linkedin', chrome([page('linkedin', ['My pages (1)', 'Kurgu', 'Takip Edilen', 'Start a post'],
+  const linkedin = await read('linkedin', chrome([page('linkedin', ['My pages (1)', 'Kurgu', 'Start a post', 'Takip Edilen'],
     [link('Kurgu', company + '5001/admin/'), link('Takip Edilen', company + 'takip/')])]));
-  assert.deepEqual([linkedin.status, linkedin.targets.map(item => item.target)], ['COMPLETE', ['id:5001']]);
+  assert.deepEqual([linkedin.status, linkedin.targets.map(item => item.target)], ['PARTIAL', ['id:5001']]);
 
   const instagram = 'https://www.instagram.com/';
   const authors = [link('yazar', instagram + 'yazar/'), link("yazar's profile picture", instagram + 'yazar/'), link('Profile', instagram + 'explore/')];
@@ -150,8 +152,11 @@ test('discovery: duplicate labels are kept apart by id or left out', async () =>
   const list = managed(['Kurgu Sayfa', 'Kurgu Sayfa']);
   const both = await read('facebook', chrome([page('facebook', ['Pages you manage (2)', ...list.lines], list.elements)]));
   assert.deepEqual([both.status, both.targets.map(item => item.target)], ['COMPLETE', ['id:900001', 'id:900002']]);
+  // Only the link with page controls after it belongs to the managed entry.
+  const outside = await read('facebook', chrome([page('facebook', ['Pages you manage (1)', 'Kurgu Sayfa', 'Create post', 'Discover', 'Kurgu Sayfa', 'Follow'], list.elements.slice(0, 3))]));
+  assert.deepEqual([outside.status, outside.targets.map(item => item.target)], ['COMPLETE', ['id:900001']]);
   // Two addresses for one visible place: neither can be trusted.
-  const one = await read('facebook', chrome([page('facebook', ['Pages you manage (1)', 'Kurgu Sayfa', 'Create post', 'Discover', 'Kurgu Sayfa', 'Follow'], list.elements)]));
+  const one = await read('facebook', chrome([page('facebook', ['Pages you manage (1)', 'Kurgu Sayfa', 'Create post'], list.elements)]));
   assert.deepEqual([one.targets, one.gaps.sort()], [[], ['AMBIGUOUS_ENTRIES', 'ENTRIES_MISSING', 'LIST_EMPTY']]);
 });
 
@@ -246,6 +251,137 @@ test('discovery: YouTube prefers a stable id and reports channels without a hand
   assert.deepEqual(result.targets.map(item => [item.target, item.label, item.handle]),
     [['id:' + id, 'Bir Kanal', 'birkanal'], ['page:123456789', 'İki Kanal', 'ikikanal']]);
   assert.ok(result.gaps.includes('UNIDENTIFIED_ENTRIES'));
+});
+
+test('pilot: the Facebook sidebar shortcuts neither duplicate nor replace the managed entries', async () => {
+  const names = Array.from({ length: 9 }, (_, index) => 'Kurgu ' + 'ABCDEFGHI'[index]);
+  const id = index => String(61500000000001 + index);
+  // The fourth and the last two entries have an address name, and each row has a picture and a name link.
+  const address = index => [3, 7, 8].includes(index) ? `${facebook}/kurgu.${index}` : `${facebook}/profile.php?id=${id(index)}`;
+  const lines = ['Sayfalar', ...names.slice(0, 4), 'Yönettiğin Sayfalar', ...names.flatMap(name => [name, 'Gönderi oluştur']), 'Keşfet', 'Yabancı', 'Takip Et'];
+  const managedLinks = suffix => names.flatMap((name, index) => [link(name, address(index)), ...suffix.map(item => link(name, address(index) + item)), button('Gönderi oluştur')]);
+  const wanted = names.map((_, index) => [3, 7, 8].includes(index) ? 'handle:kurgu.' + index : 'id:' + id(index));
+  for (const suffix of [[], [''], ['#']]) {
+    const elements = [...names.slice(0, 4).map((name, index) => link(name, `${facebook}/${id(index)}`)), ...managedLinks(suffix), link('Yabancı', facebook + '/yabanci')];
+    const result = await read('facebook', chrome([page('facebook', lines, elements)]));
+    assert.deepEqual([result.status, result.total, result.gaps], ['PARTIAL', null, ['TOTAL_NOT_STATED']]);
+    assert.deepEqual(result.targets.map(item => item.target), wanted);
+  }
+  // Two different pages share a name: the shortcut's id never replaces the listed ones.
+  const twin = await read('facebook', chrome([page('facebook',
+    ['Sayfalar', 'Kurgu', 'Yönettiğin Sayfalar', 'Kurgu', 'Gönderi oluştur', 'Kurgu', 'Gönderi oluştur'],
+    [link('Kurgu', `${facebook}/${id(1)}`), link('Kurgu', `${facebook}/profile.php?id=${id(0)}`), button('Gönderi oluştur'), link('Kurgu', `${facebook}/profile.php?id=${id(1)}`), button('Gönderi oluştur')])]));
+  assert.deepEqual(twin.targets.map(item => item.target), ['id:' + id(0), 'id:' + id(1)]);
+  // Links and places can be equal in number and still not belong together. An icon has no text.
+  const [icon, own, fan] = ['100001', '100002', '100003'].map(value => link('Kurgu', `${facebook}/${value}`));
+  const post = button('Gönderi oluştur');
+  const kurgu = ['Kurgu', 'Gönderi oluştur'];
+  for (const [lines, elements, targets] of [
+    [['Yönettiğin Sayfalar (1)', ...kurgu, 'Keşfet', 'Kurgu'], [icon, own, post], ['id:100002']],
+    [['Yönettiğin Sayfalar (1)', ...kurgu], [icon, button('Kurgu'), post, button('Keşfet')], []],
+    [['Yönettiğin Sayfalar (2)', ...kurgu, ...kurgu, 'Keşfet', 'Kurgu'], [icon, button('Menü'), icon, post, own, post, fan], ['id:100001', 'id:100002']],
+  ]) {
+    const result = await read('facebook', chrome([page('facebook', lines, elements)]));
+    assert.deepEqual(result.targets.map(item => item.target), targets);
+    assert.equal(result.status, targets.length ? 'COMPLETE' : 'BLOCKED');
+  }
+  const menu = await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar (1)', ...kurgu], [icon, { role: 'menuitem', name: 'Kurgu' }, post])]));
+  assert.deepEqual([menu.status, menu.targets], ['BLOCKED', []]);
+  // The closing line also names a menu entry above the list, so it proves nothing.
+  const twice = await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar (1)', ...kurgu, 'Keşfet'],
+    [icon, link('Keşfet', facebook + '/discover/x'), own, button('Kurgu olarak gönderi oluştur'), link('Keşfet', facebook + '/discover/x')])]));
+  assert.deepEqual([twice.status, twice.targets], ['BLOCKED', []]);
+  // A number can be a name, and a row without any link is reported.
+  const number = await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar', '1907', 'Gönderi oluştur', 'Bağsız', 'Gönderi oluştur'],
+    [link('1907', facebook + '/100009'), link('3', facebook + '/100009'), post, button('Bağsız'), post])]));
+  assert.deepEqual([number.targets.map(item => item.label), number.gaps], [['1907'], ['TOTAL_NOT_STATED', 'UNIDENTIFIED_ENTRIES']]);
+  // A notification link of the page itself is part of the row.
+  const notice = await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar (1)', 'Kurgu', '2 bildirim', 'Gönderi oluştur'],
+    [own, link('2 bildirim', own.href), post])]));
+  assert.deepEqual([notice.status, notice.targets.map(item => item.label)], ['COMPLETE', ['Kurgu']]);
+  // A managed entry without its own link is left out, not given the shortcut's.
+  const missing = await read('facebook', chrome([page('facebook', ['Sayfalar', 'Kurgu', 'Yönettiğin Sayfalar', 'Kurgu', 'Gönderi oluştur'],
+    [link('Kurgu', `${facebook}/${id(1)}`)])]));
+  assert.deepEqual([missing.targets, missing.gaps.includes('AMBIGUOUS_ENTRIES')], [[], true]);
+});
+
+test('pilot: the YouTube account page lists 22 channels below its own controls', async () => {
+  const names = Array.from({ length: 22 }, (_, index) => 'Kurgu ' + (index + 1));
+  const lines = ['Tüm kanallar', 'Kanallarınızı arayın', 'Kanal oluştur', ...names.flatMap((name, index) => [name, '@kurgu.' + (index + 1), index % 2 ? '13 abone' : 'Abone yok'])];
+  const at = (address, extra = []) => read('youtube', chrome([page('youtube', [...lines, ...extra], [], { url: address })]));
+  const result = await at('https://www.youtube.com/account', ['Hakkında', 'Yabancı', '@yabanci']);
+  assert.deepEqual([result.status, result.total, result.gaps], ['PARTIAL', null, ['TOTAL_NOT_STATED']]);
+  assert.deepEqual(result.targets.map(item => item.target), names.map((_, index) => 'handle:kurgu.' + (index + 1)));
+  const nameless = await read('youtube', chrome([page('youtube', ['Tüm kanallar', 'Kanal oluştur', 'Kurgu', 'Abone yok', 'Bir', '@birkanal', '13 abone'])]));
+  assert.deepEqual([nameless.targets.map(item => item.handle), nameless.gaps.includes('UNIDENTIFIED_ENTRIES')], [['birkanal'], true]);
+  const mixed = await read('youtube', chrome([page('youtube', ['Tüm kanallar', 'Kurgu TV', '@kurgu·tv', 'Bir', '@birkanal · 5 abone', 'İki', '5 abone'])]));
+  assert.deepEqual([mixed.targets.map(item => item.handle), mixed.gaps.includes('UNIDENTIFIED_ENTRIES')], [['kurgu·tv', 'birkanal'], true]);
+  for (const address of ['https://www.youtube.com/account_advanced', 'https://www.youtube.com/', 'https://m.youtube.com/account', 'http://www.youtube.com/account',
+    'https://www.youtube.com.example.invalid/account', 'https://www.youtube.com:8443/account']) {
+    assert.deepEqual((await at(address)).gaps, ['PAGE_REDIRECTED'], address);
+  }
+  // A handle cut off at the end of the readable text is not another account.
+  const cut = await read('youtube', chrome([page('youtube', ['Tüm kanallar', 'Bir', '@birkanal', '13 abone', 'İki', '@ikik'], [], { hasMoreText: true })]));
+  assert.deepEqual([cut.targets.map(item => item.handle), cut.gaps.includes('PAGE_CUT')], [['birkanal'], true]);
+});
+
+test('pilot: the LinkedIn Manage section gives 4 of 20 and no admin rights, and the feed gives nothing', async () => {
+  const names = ['Kurgu A', 'Kurgu B', 'Kurgu C', 'Kurgu D'];
+  const company = slug => `https://www.linkedin.com/company/${slug}/`;
+  const elements = [...names.map((name, index) => link(name, company('kurgu-' + index))), button('Tümünü göster (20)'), link('Akış Şirketi', company('akis'))];
+  const at = (lines, address = 'https://www.linkedin.com/feed/foryou/') => read('linkedin', chrome([page('linkedin', lines, elements, { url: address })]));
+  const wanted = names.map((_, index) => 'handle:kurgu-' + index);
+  const result = await at(['Yönet', ...names, 'Tümünü göster (20)', 'Advertise on LinkedIn', 'Akış Şirketi', '1.204 takipçi']);
+  assert.deepEqual([result.status, result.total, result.gaps.sort()], ['PARTIAL', 20, ['ENTRIES_MISSING', 'LIST_COLLAPSED', 'ROLE_UNPROVEN']]);
+  assert.deepEqual(result.targets.map(item => item.target), wanted);
+  // Without the collapse line, the first unrelated line still ends the section.
+  for (const end of ['Advertise on LinkedIn', 'Bilinmeyen satır']) {
+    const open = await at(['Yönet', names[0], '3 bildirim', ...names.slice(1), end, 'Akış Şirketi']);
+    assert.deepEqual([open.targets.map(item => item.target), open.total], [wanted, null], end);
+  }
+  // The company's own posts repeat its name, and a namesake in the feed has another address.
+  const posts = [link('Kurgu A', company('kurgu-0')), link('Kurgu B', company('baska-b'))];
+  const feed = await read('linkedin', chrome([page('linkedin', ['Yönet', ...names, 'Tümünü göster (20)', 'Kurgu A', 'Kurgu B', 'Kurgu C'], [...elements, ...posts])]));
+  assert.deepEqual([feed.targets.map(item => item.target), feed.gaps.includes('AMBIGUOUS_ENTRIES')], [wanted, false]);
+  // A row that is no link does not take the address of a namesake below it.
+  const plain = await read('linkedin', chrome([page('linkedin', ['Yönet', 'Kurgu B', 'Tümünü göster (20)', 'Kurgu B'], [button('Kurgu B'), button('Tümünü göster (20)'), posts[1]])]));
+  assert.deepEqual([plain.targets, plain.gaps.includes('AMBIGUOUS_ENTRIES')], [[], true]);
+  assert.deepEqual((await at(['Akış Şirketi', 'Advertise on LinkedIn'])).gaps, ['LIST_NOT_FOUND']);
+  for (const address of ['https://www.linkedin.com/feed/update/1/', 'https://linkedin.com/feed/foryou/']) {
+    assert.deepEqual((await at(['Yönet', ...names], address)).gaps, ['PAGE_REDIRECTED'], address);
+  }
+  assert.deepEqual((await read('facebook', chrome([page('facebook', ['Yönettiğin Sayfalar'], [], { url: facebook + '/pages/?category=liked' })]))).gaps, ['PAGE_REDIRECTED']);
+});
+
+test('pilot: a lost, closed or foreign tab is never closed by number and its contents are dropped', async () => {
+  const list = managed(['Kurgu Sayfa']);
+  const good = page('facebook', ['Pages you manage (1)', ...list.lines], list.elements);
+  const failing = code => { let count = 0; return chrome([good], { snapshot: args => count++ ? refuse(code)
+    : { profile: 'İş', browserId: 'browser-1', connectionId: 'connection-1', url: good.url, text: good.lines.join('\n'), elements: good.elements } }); };
+  for (const code of ['TAB_ACCESS_DENIED', 'USER_TAB_PROTECTED']) {
+    const session = failing(code);
+    const result = await read('facebook', session);
+    assert.deepEqual([result.status, result.targets, result.gaps], ['BLOCKED', [], ['TAB_NOT_OWNED']], code);
+    assert.deepEqual(session.tools(), ['health', 'new_tab', 'snapshot', 'snapshot']);
+  }
+  const closed = failing('TAB_CLOSED');
+  const ended = await read('facebook', closed);
+  assert.deepEqual([ended.status, ended.gaps.includes('READ_FAILED'), ended.gaps.includes('TAB_NOT_CLOSED')], ['BLOCKED', true, false]);
+  assert.equal(closed.tools().includes('close_tab'), false);
+  const foreign = { ...good, browserId: 'browser-2' };
+  for (const state of [{ browserId: 'browser-2' }, { owned: false }, { profile: 'Proje A' }]) {
+    const session = chrome([foreign], { get_state: () => ({ profile: 'İş', browserId: 'browser-1', connectionId: 'c', tabId: 7, owned: true, ...state }) });
+    assert.deepEqual((await read('facebook', session)).gaps, ['TAB_UNVERIFIED', 'TAB_NOT_CLOSED']);
+    assert.equal(session.tools().includes('close_tab'), false);
+  }
+  // Every tab this session opened is tried, and a list for another profile closes nothing.
+  const two = { new_tab: () => refuse('ACTION_TIMEOUT'), list_tabs: () => ({ profile: 'İş', tabs: [{ tabId: 9, owned: true }, { tabId: 12, owned: true }] }) };
+  const both = chrome([], { ...two, close_tab: args => args.tabId === 9 ? refuse('ACTION_TIMEOUT') : { closed: true } });
+  assert.deepEqual((await read('facebook', both)).gaps, ['TAB_OUTCOME_UNCERTAIN', 'TAB_NOT_CLOSED']);
+  assert.deepEqual(both.calls.filter(item => item.tool === 'close_tab').map(item => item.args.tabId), [9, 12]);
+  const other = chrome([], { ...two, list_tabs: () => ({ profile: 'Proje A', tabs: [{ tabId: 9, owned: true }] }) });
+  await read('facebook', other);
+  assert.equal(other.tools().includes('close_tab'), false);
 });
 
 test('matching: Turkish spelling, variants and typos are suggestions with a stated reason', () => {

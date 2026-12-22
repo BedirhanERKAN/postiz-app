@@ -5,7 +5,6 @@ import { policyCodes } from './local';
 type Item = { role?: string; name?: string; type?: string; href?: string };
 type Page = { lines: string[]; items: Item[]; cut: boolean; textCut: boolean };
 export type Found = { target: string; label: string; handle: string };
-type Entry = Found & { at: number; size: number };
 type View = {
   recognised: boolean; found: Found[]; total: number | null;
   collapsed: boolean; cut: boolean; ambiguous: number; unidentified: number; unproven: number;
@@ -16,12 +15,19 @@ export type Reading = {
 };
 type Site = {
   url: string;
+  // Other pages of the same origin that the site itself opens for this address.
+  redirects?: string[];
   // Postiz channel types that publish to this kind of target.
   providers: string[];
   // Headings that open the managed list, and lines that end it, compared after fold().
   start?: string; stop?: string;
   // A whole line that only a managed entry carries. Suggested pages have Like, Follow or Message instead.
   proof?: RegExp;
+  // Controls between the heading and the first entry, and extra lines an entry may have.
+  // With rows set, any other line ends the list.
+  controls?: RegExp; rows?: RegExp;
+  // The page lists entries without saying which role the signed-in account has.
+  roleUnproven?: boolean;
   lazy?: boolean;
   // Ids here are the ones Postiz stores, so a different id is a different account.
   sameIds?: boolean;
@@ -35,9 +41,11 @@ const clean = (value: unknown) => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu
 const byId = (id: string, handle = '') => ({ target: 'id:' + id, handle });
 const byHandle = (handle: string) => ({ target: 'handle:' + handle.toLowerCase(), handle: handle.toLowerCase() });
 
+// A count beside an entry can be a link of its own and is never its name.
+const notices = /^\d+\+?(?: (?:new |yeni )?(?:notifications?|bildirim|messages?|mesaj))?$/;
 const facebookPaths = ['pages', 'groups', 'watch', 'marketplace', 'events', 'gaming', 'friends', 'help', 'notifications',
   'messages', 'reel', 'reels', 'stories', 'hashtag', 'login', 'policies', 'business', 'settings', 'bookmarks', 'photo',
-  'search', 'memories', 'saved', 'privacy', 'profile.php'];
+  'search', 'memories', 'saved', 'privacy', 'profile.php', 'insights', 'adsmanager'];
 const instagramPaths = ['explore', 'reels', 'direct', 'accounts', 'stories', 'about', 'legal'];
 
 // Each page is opened by address only. Nothing on it is clicked, so a closed
@@ -49,17 +57,20 @@ export const socialSites = new Map<string, Site>([
     stop: 'discover|liked pages|suggested.*|pages you (?:may like|follow)|kesfet|begenilen sayfalar|.*onerilen.*',
     proof: /^(?:create (?:a )?post|promote|switch(?: now)?|manage page|gonderi olustur|one cikar|gecis yap|sayfayi yonet)$/,
     identify: url => {
+      // A bare number in the address is the same id that profile.php takes.
       const id = url.pathname === '/profile.php' ? url.searchParams.get('id')
-        : /^\/(?:pages\/[^/]+\/|[^/]+-)(\d{8,20})\/?$/.exec(url.pathname)?.[1];
+        : /^\/(?:pages\/[^/]+\/|[^/]+-)(\d{8,20})\/?$/.exec(url.pathname)?.[1] ?? /^\/(\d+)\/?$/.exec(url.pathname)?.[1];
       if (id) return /^\d{5,20}$/.test(id) ? byId(id) : null;
       const handle = /^\/([A-Za-z0-9.]{5,50})\/?$/.exec(url.pathname)?.[1];
       return handle && !facebookPaths.includes(handle.toLowerCase()) ? byHandle(handle) : null;
     },
   }],
   ['youtube', {
-    url: 'https://www.youtube.com/channel_switcher', providers: ['youtube'], read: 'handles', lazy: true, sameIds: true,
-    start: 'your channels|channels|(?:select|choose) a channel|switch account|kanallariniz|kanallarim|kanallar|kanal sec(?:in)?|hesap degistir',
+    url: 'https://www.youtube.com/channel_switcher', redirects: ['/account'], providers: ['youtube'], read: 'handles', lazy: true, sameIds: true,
+    start: 'your channels|all channels|tum kanallar|channels|(?:select|choose) a channel|switch account|kanallariniz|kanallarim|kanallar|kanal sec(?:in)?|hesap degistir',
     stop: 'subscriptions|explore|settings|more from youtube|abonelikler|kesfet|ayarlar',
+    controls: /^(?:search (?:for )?your channels|create (?:a )?channel|kanallarinizi arayin|kanal olustur)$/,
+    rows: /(?:^|[•·|] ?)(?:[\d.,]+ ?\S* (?:subscribers?|abone)|no subscribers|abone yok)$/,
     identify: url => {
       const channel = /^\/channel\/(UC[\w-]{22})\/?$/.exec(url.pathname)?.[1];
       const page = url.searchParams.get('pageid') ?? '';
@@ -67,12 +78,13 @@ export const socialSites = new Map<string, Site>([
     },
   }],
   ['linkedin', {
-    url: 'https://www.linkedin.com/feed/', providers: ['linkedin-page'], read: 'links', sameIds: true,
-    start: 'my pages|your pages|pages (?:you|i) manage|sayfalarim|sayfalariniz|yonettig(?:im|in|iniz) sayfalar',
-    stop: 'recent|groups|events|saved items|discover more|newsletters|start a post|gruplar|etkinlikler|kaydedilen.*|gonderi baslat|daha fazlasini kesfet',
-    // Only an administrator is given the admin address of a page.
+    url: 'https://www.linkedin.com/feed/', redirects: ['/feed/foryou/'], providers: ['linkedin-page'], read: 'links', sameIds: true,
+    start: 'manage|yonet|my pages|your pages|pages (?:you|i) manage|sayfalarim|sayfalariniz|yonettig(?:im|in|iniz) sayfalar',
+    stop: 'advertise on linkedin|linkedin.{0,4} reklam.*|recent|groups|events|saved items|discover more|newsletters|start a post|gruplar|etkinlikler|kaydedilen.*|gonderi baslat|daha fazlasini kesfet',
+    // The feed also links to companies, so only a notification count may stand between two entries.
+    rows: notices, roleUnproven: true,
     identify: url => {
-      const slug = /^\/(?:company|showcase)\/([\w%-]{1,100})\/admin(?:\/|$)/.exec(url.pathname)?.[1];
+      const slug = /^\/(?:company|showcase)\/([\w%-]{1,100})(?:\/admin(?:\/.*)?)?\/?$/.exec(url.pathname)?.[1];
       return !slug ? null : /^\d+$/.test(slug) ? byId(slug) : byHandle(slug);
     },
   }],
@@ -99,6 +111,8 @@ const maxSegments = 4;
 const maxElements = 500;
 const maxMs = 90 * 1000;
 const loginHosts = ['accounts.google.com'];
+// The tab is not ours any more, for example because its user pinned or moved it.
+const lostCodes = ['TAB_ACCESS_DENIED', 'USER_TAB_PROTECTED'];
 const permission = /(?:do(?:n['’]?t| not) have (?:permission|access)|not authorized|access denied|isn['’]?t available|yetkiniz yok|izniniz yok|erisim engellendi|kullanilamiyor)/;
 const stopWith = (gap: string) => Object.assign(new Error('BLOCKED'), { gap });
 
@@ -119,88 +133,152 @@ function collapsedList(line: string) {
 }
 const amount = (value?: string) => value ? Number(value.replace(/[.,]/g, '')) : null;
 
-const subscribers = (line = '') => /(?:^|[•·|] ?)[\d.,]+ ?\S* (?:subscribers?|abone)$/.test(fold(line));
+type Place = { at: number; size: number; name: string; found: Found | null };
+// Links side by side that lead to one target, such as a picture and a name.
+type Row = { found: Found | null; names: Set<string>; proven: boolean; index: number };
 
-function linkEntries(site: Site, { lines, items }: Page) {
-  const names = new Map<string, { targets: Map<string, Found>; links: number; foreign: boolean }>();
-  for (const item of items) {
+function linkRows(site: Site, items: Item[]) {
+  let before: string | undefined;
+  const links = items.map(item => {
     const name = clean(item.name);
-    if (!name || !item.href) continue;
-    const entry = names.get(name) ?? { targets: new Map(), links: 0, foreign: false };
-    names.set(name, entry);
-    const identity = identified(site, item);
-    entry.links++;
-    if (identity) entry.targets.set(identity.target, { ...identity, label: name });
-    else entry.foreign = true;
-  }
-  return [...names].filter(([, { targets }]) => targets.size).map(([name, { targets, links, foreign }]) => {
-    const places: { at: number; size: number }[] = [];
+    const identity = item.href && name ? identified(site, item) : null;
+    // A bare number after an entry's own link is a count. Anywhere else it can be a name such as 1907.
+    const count = notices.test(fold(name)) && (!/^\d+$/.test(name) || identity?.target === before);
+    before = identity?.target ?? before;
+    return { name, identity: count ? null : identity };
+  });
+  const names = new Set(links.filter(link => link.identity).map(link => link.name));
+  const rows: Row[] = [];
+  let open: Row | undefined;
+  links.forEach(({ name, identity }, index) => {
+    if (site.proof?.test(fold(name))) {
+      if (open) open.proven = true;
+      open = undefined;
+    } else if (identity && open?.found?.target === identity.target) {
+      open.names.add(name);
+    } else if (identity || (!['img', 'heading'].includes(items[index].role ?? '') && names.has(name))) {
+      // An entry that is a button, a menu item or leads elsewhere has no target, and the link above it is not its own.
+      open = { found: identity && { ...identity, label: name }, names: new Set([name]), proven: false, index };
+      rows.push(open);
+    }
+  });
+  return { rows, names };
+}
+
+function linkPlaces({ lines }: Page, names: Set<string>): Place[] {
+  return [...names].flatMap(name => {
+    const places: Place[] = [];
     lines.forEach((_, at) => {
       for (let size = 1, text = lines[at]; size <= 8 && text && name.startsWith(text); text += ' ' + lines[at + size], size++) {
-        if (text === name) places.push({ at, size });
+        if (text === name) places.push({ at, size, name, found: null });
         if (at + size >= lines.length) break;
       }
     });
-    // A snapshot does not say where a link sits. Where the address alone proves
-    // nothing, every place with this name must have its own link to one target.
-    const certain = !site.proof || (!foreign && (targets.size > 1 || links >= places.length));
-    return { targets: [...targets.values()], places, certain };
+    return places;
   });
 }
 
-function handleEntries(site: Site, { lines, items }: Page): Entry[] {
+function handleEntries(site: Site, { lines, items }: Page): Place[] {
   return lines.flatMap((line, index) => {
-    const handle = /^@([\p{L}\p{N}_.-]{3,30})(?:\s*[•·|].*)?$/u.exec(line)?.[1].toLowerCase();
-    if (!handle || !index || lines[index - 1].startsWith('@')) return [];
-    const ids = new Set(items.filter(item => clean(item.name).toLowerCase().split(/[\s•·|]+/).includes('@' + handle))
+    const handle = /^@([\p{L}\p{N}_.·-]{3,30})(?:\s*[•|].*|\s+·.*)?$/u.exec(line)?.[1].toLowerCase();
+    if (!handle || !index || lines[index - 1].startsWith('@') || site.rows?.test(fold(lines[index - 1]))) return [];
+    const ids = new Set(items.filter(item => clean(item.name).toLowerCase().split(/[\s•|]+/).includes('@' + handle))
       .map(item => identified(site, item)?.target).filter(Boolean));
-    return [{ target: ids.size === 1 ? [...ids][0]! : 'handle:' + handle, handle, label: lines[index - 1], at: index - 1, size: 2 }];
+    return [{ at: index - 1, size: 2, name: lines[index - 1], found: { target: ids.size === 1 ? [...ids][0]! : 'handle:' + handle, handle, label: lines[index - 1] } }];
   });
+}
+
+// Ties each visible name to its own link. A snapshot does not say where a link sits, and
+// the same name can also be a shortcut, a suggestion or an icon without text. Page order
+// is therefore only used between links and names that carry the same evidence.
+function locate(entries: Place[], rows: Row[], proven: (entry: Place) => boolean, anchor: number, inside: (entry: Place) => boolean) {
+  if (rows.some(row => row.proven)) {
+    // The control that proves a managed entry is in the element list too, after the entry's link.
+    for (const name of new Set(entries.map(entry => entry.name))) {
+      const places = entries.filter(entry => entry.name === name && proven(entry));
+      const links = rows.filter(row => row.proven && row.names.has(name));
+      if (links.length === places.length) places.forEach((place, index) => { place.found = links[index].found; });
+    }
+    return;
+  }
+  const here = entries.filter(inside).sort((a, b) => b.at - a.at || b.size - a.size);
+  if (anchor >= 0) {
+    // Go back from the line that ends the section. Its entries are the nearest links before it.
+    const names = new Set(here.map(entry => entry.name));
+    const links = rows.filter(row => row.index < anchor && [...row.names].some(name => names.has(name)));
+    for (const place of here) if (links.at(-1)?.names.has(place.name)) place.found = links.pop()!.found;
+    return;
+  }
+  // Without either evidence, a name must have a link for every place and only one target.
+  for (const place of here) {
+    const links = rows.filter(row => row.names.has(place.name));
+    if (new Set(links.map(row => row.found?.target)).size === 1 &&
+      links.length >= entries.filter(entry => entry.name === place.name).length) place.found = links[0].found;
+  }
 }
 
 // Reads one list section. An entry needs its own label inside the section and an
 // address of the right kind, so posts and suggestions elsewhere never count.
 function section(site: Site, page: Page, from: number, total: number | null): View {
   const { lines, items } = page;
-  const groups = site.read === 'handles'
-    ? handleEntries(site, page).map(entry => ({ targets: [entry as Found], places: [{ at: entry.at, size: entry.size }], certain: true }))
-    : linkEntries(site, page);
-  const places = new Set(groups.flatMap(group => group.places.map(place => place.at)));
-  const covered = new Set(groups.flatMap(group => group.places.flatMap(place => Array.from({ length: place.size }, (_, index) => place.at + index))));
+  const { rows, names } = linkRows(site, site.read === 'links' ? items : []);
+  const entries = site.read === 'handles' ? handleEntries(site, page) : linkPlaces(page, names);
+  const places = new Set(entries.map(entry => entry.at));
+  const covered = new Set(entries.flatMap(entry => Array.from({ length: entry.size }, (_, index) => entry.at + index)));
   const headings = new Set(items.filter(item => item.role === 'heading').map(item => clean(item.name)));
   const boundary = new RegExp('^(?:' + site.stop + '|' + site.start + ')\\b[^\\p{L}]*$', 'u');
+  const extra = (line = '') => Boolean(site.rows?.test(fold(line)));
   let end = from + 1;
+  let listed = false;
   let more: ReturnType<typeof collapsedList> = null;
   for (; end < lines.length; end++) {
-    if (covered.has(end)) continue;
+    if (covered.has(end)) {
+      listed = true;
+      continue;
+    }
     more = collapsedList(lines[end]);
     if (more || headings.has(lines[end]) || boundary.test(fold(lines[end]))) break;
-    // In the switcher only a channel's own lines may follow one another.
-    if (site.read === 'handles' && !subscribers(lines[end]) && !subscribers(lines[end + 1])) break;
+    if (!listed && site.controls?.test(fold(lines[end]))) continue;
+    // A channel without a handle is still a row when its subscriber count follows.
+    if (site.rows && !extra(lines[end]) && !(site.read === 'handles' && extra(lines[end + 1]))) break;
   }
   const inside = (at: number) => at > from && at < end;
-  const proven = (at: number, size: number) => {
+  const proven = ({ at, size }: Place) => {
     if (!site.proof) return true;
-    for (let index = at + size; index < end && !places.has(index); index++) if (site.proof.test(fold(lines[index]))) return true;
+    // A control beyond the edge of the list belongs to something else.
+    const limit = at < from ? from : at < end ? end : lines.length;
+    for (let index = at + size; index < limit && !places.has(index); index++) if (site.proof.test(fold(lines[index]))) return true;
     return false;
   };
+  // A closing line that is also a menu entry elsewhere does not say where the section ends.
+  const closing = items.flatMap((item, index) => clean(item.name) === lines[end] ? [index] : []);
+  if (site.read === 'links') locate(entries, rows, proven, closing.length === 1 ? closing[0] : -1, entry => inside(entry.at));
   const view: View = { recognised: true, found: [], total: total ?? more?.total ?? null, collapsed: Boolean(more),
-    cut: page.cut || (page.textCut && end === lines.length), ambiguous: 0, unidentified: 0, unproven: 0 };
-  for (const group of groups) {
-    const here = group.places.filter(place => inside(place.at));
-    if (!here.length) continue;
-    const valid = here.filter(place => proven(place.at, place.size));
-    // Equal labels are only told apart when each one has its own proven place in this list.
-    const apart = group.targets.length === 1 || (here.length === group.targets.length && valid.length === here.length &&
-      (!site.proof || group.places.length === here.length));
-    if (!group.certain || !apart) view.ambiguous += here.length;
-    else if (!valid.length) view.unproven++;
-    else group.targets.forEach((target, index) =>
-      view.found.push({ target: target.target, handle: target.handle, label: lines[here[index].at].slice(0, 200) }));
-  }
+    cut: page.cut || (page.textCut && end >= lines.length - 1), ambiguous: 0, unidentified: 0, unproven: 0 };
+  const here = entries.filter(entry => inside(entry.at));
+  const valid = here.filter(entry => proven(entry));
+  for (const { found, at } of valid) if (found) view.found.push({ target: found.target, handle: found.handle, label: lines[at].slice(0, 200) });
+  // One line can start two names. It is settled when either of them is.
+  const settled = new Set(valid.filter(entry => entry.found).map(entry => entry.at));
+  const validNames = new Set(valid.map(entry => entry.name));
+  view.ambiguous = new Set(valid.filter(entry => !settled.has(entry.at)).map(entry => entry.at)).size;
+  view.unproven = new Set(here.filter(entry => !validNames.has(entry.name) && !settled.has(entry.at)).map(entry => entry.at)).size;
   if (site.read === 'handles') {
-    const counts = lines.slice(from, end).filter(line => subscribers(line)).length;
-    view.unidentified = Math.max(0, counts - view.found.length);
+    view.unidentified = lines.filter((line, at) => inside(at) && extra(line) && !covered.has(at) && !covered.has(at - 1)).length;
+  } else if (site.proof) {
+    // The same control twice without a new name between belongs to an entry that has no link.
+    let seen: Set<string> | undefined;
+    for (let at = from + 1; at < end; at++) {
+      const line = fold(lines[at]);
+      if (places.has(at)) seen = new Set();
+      else if (site.proof.test(line)) {
+        if (!seen || seen.has(line)) {
+          view.unidentified++;
+          seen = new Set();
+        }
+        seen.add(line);
+      }
+    }
   }
   return view;
 }
@@ -247,6 +325,7 @@ export async function discover(platform: string, profile: string, call: Mcp,
   let tab: ReturnType<typeof ownedTab> | undefined;
   let view = nothing;
   let found = new Map<string, Found>();
+  let cleanup: 'close' | 'check' | 'leave' = 'close';
 
   const step: Mcp = (tool, args) => {
     if (Date.now() > deadline) throw stopWith('LOAD_LIMIT');
@@ -272,7 +351,10 @@ export async function discover(platform: string, profile: string, call: Mcp,
       const url = new URL(String(part.url));
       if (loginHosts.includes(url.hostname) || /^\/(?:login|accounts\/login|uas\/login|authwall|signin)\b/.test(url.pathname)) throw stopWith('LOGIN_REQUIRED');
       if (/\/(?:checkpoint|challenge|captcha)\b/.test(url.pathname)) throw stopWith('VERIFICATION_REQUIRED');
-      if (url.origin !== expected.origin || url.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')) throw stopWith('PAGE_REDIRECTED');
+      const known = [expected.pathname, ...site.redirects ?? []].some(path => path.replace(/\/$/, '') === url.pathname.replace(/\/$/, ''));
+      // The site may drop its own parameters, but a different value is a different list.
+      const changed = [...expected.searchParams].some(([key, value]) => url.searchParams.getAll(key).some(item => item !== value));
+      if (url.origin !== expected.origin || !known || changed) throw stopWith('PAGE_REDIRECTED');
       if (!snapshotId) {
         page.items = Array.isArray(part.elements) ? part.elements : [];
         page.cut = page.items.length >= maxElements || Boolean((part.limitations as { incompleteRoots?: string } | undefined)?.incompleteRoots);
@@ -286,6 +368,8 @@ export async function discover(platform: string, profile: string, call: Mcp,
       snapshotId = part.snapshotId;
     }
     page.lines = text.split('\n').map(clean).filter(Boolean);
+    // A handle at the cut may have lost its end and would name another account.
+    if (page.textCut && page.lines.at(-1)?.startsWith('@')) page.lines.pop();
     return page;
   }
 
@@ -339,8 +423,12 @@ export async function discover(platform: string, profile: string, call: Mcp,
     }
   } catch (error) {
     const { code, gap } = error as { code?: string; gap?: string };
-    gaps.add(gap ?? (policyCodes.includes(code ?? '') ? 'SITE_POLICY_DENIED' : tab ? 'READ_FAILED' : 'TAB_OUTCOME_UNCERTAIN'));
-    if (gap === 'TAB_UNVERIFIED') {
+    const lost = lostCodes.includes(code ?? '');
+    gaps.add(gap ?? (policyCodes.includes(code ?? '') ? 'SITE_POLICY_DENIED' : lost ? 'TAB_NOT_OWNED' : tab ? 'READ_FAILED' : 'TAB_OUTCOME_UNCERTAIN'));
+    if (gap === 'TAB_UNVERIFIED') cleanup = 'check';
+    // A tab somebody took over is theirs, and a closed one needs nothing.
+    if (lost || code === 'TAB_CLOSED') cleanup = 'leave';
+    if (gap === 'TAB_UNVERIFIED' || lost) {
       found.clear();
       view = nothing;
     }
@@ -356,20 +444,35 @@ export async function discover(platform: string, profile: string, call: Mcp,
     if (view.ambiguous) gaps.add('AMBIGUOUS_ENTRIES');
     if (view.unidentified) gaps.add('UNIDENTIFIED_ENTRIES');
     if (view.unproven) gaps.add('UNPROVEN_ENTRIES');
+    if (site.roleUnproven && found.size) gaps.add('ROLE_UNPROVEN');
   }
   // Reading no entries is not proof that there are none, unless the page counts zero.
   const empty = !found.size && view.total !== 0;
   if (view.recognised && empty) gaps.add('LIST_EMPTY');
   const status = !view.recognised || empty ? 'BLOCKED' : gaps.size ? 'PARTIAL' : 'COMPLETE';
   try {
-    // This MCP session is new, so every tab it owns was opened above.
-    const own = tab ? [tab.tabId] : (((await call('list_tabs', { profile })).tabs ?? []) as { tabId: number; owned?: boolean; profile?: string }[])
-      .filter(item => item.owned === true && item.profile === profile).map(item => item.tabId);
-    // Harness hides a tab that its site rules refuse, so an empty list proves nothing.
-    if (!own.length) throw new Error('TAB_NOT_CLOSED');
-    for (const tabId of own) if ((await call('close_tab', { profile, tabId })).closed !== true) throw new Error('TAB_NOT_CLOSED');
-  } catch {
-    gaps.add('TAB_NOT_CLOSED');
+    let own: number[] = [];
+    if (!tab) {
+      // This MCP session is new, so every tab it owns was opened above. Harness
+      // names the profile once for the whole list.
+      const listed = await call('list_tabs', { profile });
+      if (listed.profile !== profile) throw new Error('TAB_NOT_CLOSED');
+      own = ((listed.tabs ?? []) as { tabId: number; owned?: boolean }[]).filter(item => item.owned === true).map(item => item.tabId);
+      // Harness hides a tab that its site rules refuse, so an empty list proves nothing.
+      if (!own.length) throw new Error('TAB_NOT_CLOSED');
+    } else if (cleanup !== 'leave') {
+      // After a mismatch the same number can be a tab of another Chrome.
+      const current = cleanup === 'check' ? ownedTab(await call('get_state', { profile, tabId: tab.tabId }), profile) : tab;
+      if (current.tabId !== tab.tabId || current.browserId !== tab.browserId) throw new Error('TAB_NOT_CLOSED');
+      own = [tab.tabId];
+    }
+    for (const tabId of own) {
+      const closed = await call('close_tab', { profile, tabId }).then(reply => reply.closed === true,
+        error => (error as { code?: string }).code === 'TAB_CLOSED');
+      if (!closed) gaps.add('TAB_NOT_CLOSED');
+    }
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'TAB_CLOSED') gaps.add('TAB_NOT_CLOSED');
   }
   return { status, targets: [...found.values()], total: view.total, gaps: [...gaps],
     // Harness does not say who is signed in. The Chrome installation is the parent it can prove.

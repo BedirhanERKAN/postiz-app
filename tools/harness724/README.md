@@ -151,8 +151,9 @@ The panel can list the accounts each Chrome profile manages and match them to
 brands across platforms. It works in both modes. Offline mode reads fictional
 pages. Local mode reads the owner's Chrome under every condition listed in
 [Local Mac handoff](#local-mac-handoff). The page recipes have only been tested
-with synthetic pages written for this repository. No live site has been read,
-so expect to adjust headings and links in `discovery.ts` during a pilot.
+with synthetic pages written for this repository. Three of them follow the page
+structure an operator reported from a pilot in December 2026. The corrected
+recipes have not been run on a live site.
 
 ### What one refresh does
 
@@ -160,16 +161,24 @@ A refresh covers one platform in one exact profile from `browser_health`. It
 opens its own background tab at a fixed address, reads bounded snapshots, and
 closes the tab. It never clicks, types, navigates, switches accounts or follows
 an address found on a page. Every snapshot must carry the same profile, browser
-and connection as the tab, and the expected origin and path. Otherwise its
-contents are dropped.
+and connection as the tab, the exact origin, and the expected path or the one the
+site is known to redirect to. Otherwise its contents are dropped.
 
 | Platform | Page | What counts as a target | Stable key |
 | --- | --- | --- | --- |
-| Facebook | `/pages/?category=your_pages` | Page link under "Pages you manage" with page controls below it | Page id, else address name |
-| YouTube | `/channel_switcher` | Channel name with its `@handle` line in the switcher | Channel or `pageid` id, else handle |
-| LinkedIn | `/feed/`, managed pages section only | Link to a page's admin address | Company id, else address name |
+| Facebook | `/pages/?category=your_pages` | Page link under "Pages you manage" with page controls such as `Gönderi oluştur` after it | Page id, else address name |
+| YouTube | `/channel_switcher`, redirects to `/account` | Channel name with its `@handle` line in the switcher | Channel or `pageid` id, else handle |
+| LinkedIn | `/feed/`, redirects to `/feed/foryou/` | Company link in the `Manage` section, never in the feed | Company id, else address name |
 | Instagram | `/` | The site's own `Profile` link | Handle |
 | TikTok | `/` | The site's own `Profile` link | Handle |
+
+Facebook's sidebar repeats some managed pages under a numeric address. A managed
+entry only takes the link that is followed by its own page controls, so the
+shortcut never replaces it. Two ids are never merged because their names agree.
+If no link can be tied to an entry, it is left out as ambiguous. Harness does not
+report where a link sits. A managed row without a link of its own, directly after an
+icon link to another page with the same name, could therefore still get the wrong
+id. Compare the id before confirming a brand.
 
 English and Turkish headings are recognised. Posts, suggestions and followed
 pages are left out, and so are entries that cannot be told apart. If Harness
@@ -184,10 +193,38 @@ only when Harness reports `etkileşim` for the profile. The whole read stops aft
 read. Everything else is `PARTIAL` with its reasons, or `BLOCKED` when no list
 or no entry could be read. YouTube states no total, so its list is `PARTIAL` even if every
 channel was read. LinkedIn shows a collapsed list, for example 4 of 20, and the other 16
-stay unread. Instagram and TikTok show only the signed-in account because the
+stay unread. Being listed under `Manage` does not prove a role, so every LinkedIn
+read is `PARTIAL` with `ROLE_UNPROVEN` and no admin rights are claimed. Instagram and TikTok show only the signed-in account because the
 switcher is closed. Login, verification, missing permission and Harness site
 rules each have their own message. Sign in or complete a verification yourself
 in Chrome, then refresh.
+
+### Getting a complete list
+
+No page address is known that shows the full LinkedIn list without a click, and
+none is guessed. The supported read-only sources are the official APIs, each with
+the account owner's OAuth consent:
+
+- LinkedIn: [`organizationAcls?q=roleAssignee`](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-access-control-by-role?view=li-lms-2026-04)
+  returns organization, role and state in pages. It is also the only source here
+  that proves an admin role. Postiz calls its older form when a LinkedIn Page is
+  connected, but reads only the first response page.
+- Facebook: `/me/accounts`, which Postiz already reads page by page when a channel
+  is connected. It returns the Pages shared in the consent dialog.
+- YouTube: [`channels.list`](https://developers.google.com/youtube/v3/docs/channels/list)
+  with `mine` returns the channels of the authorized identity. `managedByMe` is
+  for content partners only.
+
+The inventory does not call these APIs or use Postiz tokens.
+
+### When the tab is lost
+
+If Harness reports that the tab is no longer ours, for example because it was
+pinned or moved to another group, the contents are dropped and the tab is left
+alone (`TAB_NOT_OWNED`). After a browser or connection mismatch the tab is closed
+only if `browser_get_state` shows the same browser and ownership. If opening the
+tab gave no clear answer, only tabs owned by this one session are closed.
+Anything that could not be confirmed as closed is reported as `TAB_NOT_CLOSED`.
 
 ### Stored data
 
@@ -239,6 +276,37 @@ with the time and operator id.
 `NATIVE_FILE_REQUIRED` is excluded because the operator already has the files and
 may have posted them. File paths appear only for that outcome.
 
+## Standalone panel on a Mac
+
+`panel.sh` runs the real page and controller on `127.0.0.1` without PostgreSQL,
+Redis, Temporal or a Postiz account. Use Node 24 or later. Install the workspace
+once with `pnpm install`, which also generates the Prisma client. The Harness
+checkout needs its own locked dependencies.
+
+```sh
+export POSTIZ_HARNESS724_SCHEMA_ROOT=/absolute/path/to/trusted/Browser-Harness-724
+bash tools/harness724/panel.sh offline
+```
+
+1. Open the private link it prints. Anyone with the link can use the panel until it stops.
+2. Press `Refresh all profiles`. `Synthetic A` shows 9 Facebook Pages with an unknown
+   total, 22 YouTube channels with an unknown total and 4 of 20 LinkedIn Pages.
+3. Press it again. The counts stay the same.
+4. Stop with Ctrl+C and start again. The saved lists are still there.
+
+`panel.sh local` reads the owner's own Chrome through the installed Harness and
+works only on macOS. Run it only when the owner has approved a pilot. It has no
+drafts, so it can read lists and save brands, but it cannot prepare a handoff. The Harness
+service must be running and the Chrome profile connected. `browser-assistants status` shows both.
+
+| Setting | Default |
+| --- | --- |
+| `POSTIZ_HARNESS724_PANEL_PORT` | `4724` |
+| `POSTIZ_HARNESS724_PANEL_HOME` | `~/.postiz-harness724`, with separate files for each mode |
+
+This panel has its own sign-in and plain styling. It does not test the Postiz
+login. For that, use [Local setup](#local-setup) in a full development instance.
+
 ## Offline verification
 
 ```sh
@@ -257,6 +325,7 @@ does not exercise the full Postiz sign-in flow or a PostgreSQL instance. The
 local suite starts the real Harness stdio client against a synthetic loopback
 gateway with an isolated home directory, and simulates only the macOS check. The
 runner leaves temporary build and ledger files in the OS temporary directory.
+`panel.test.cjs` starts the standalone panel and checks its sign-in and refresh.
 
 `qa/` is an independent suite. It blocks non-loopback connections and covers
 process races, a killed transfer, tenant isolation, damaged media and resets.

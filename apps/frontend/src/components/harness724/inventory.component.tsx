@@ -35,7 +35,7 @@ const gapMessages: Record<string, string> = {
   SITE_POLICY_DENIED: 'The Browser Harness site rules refused this page for the profile.',
   LIST_NOT_FOUND: 'The managed list was not recognised on the page, so nothing was read.',
   LIST_EMPTY: 'No account could be read from the list. It may still have been loading.',
-  LIST_COLLAPSED: 'The list is collapsed. Hidden entries were not read because nothing is clicked.',
+  LIST_COLLAPSED: 'The list is collapsed. Hidden entries were not read because nothing is clicked. The official API behind a Postiz channel connection can list more.',
   SWITCHER_CLOSED: 'Only the signed-in account is visible. Other accounts sit in a closed switcher.',
   TOTAL_NOT_STATED: 'The page does not state a total, so there may be more.',
   ENTRIES_MISSING: 'Fewer entries were read than the page counts.',
@@ -46,10 +46,12 @@ const gapMessages: Record<string, string> = {
   AMBIGUOUS_ENTRIES: 'Entries with the same name could not be told apart and were left out.',
   UNIDENTIFIED_ENTRIES: 'Some entries show no handle or id and were left out.',
   UNPROVEN_ENTRIES: 'Some entries showed no sign that you manage them and were left out.',
+  ROLE_UNPROVEN: 'The site lists these pages but does not show your role. Admin rights are not confirmed.',
   PAGE_REDIRECTED: 'The site opened a different page, so nothing was read from it.',
   READ_FAILED: 'The page could not be read to the end.',
   TAB_UNVERIFIED: 'The tab did not match the selected profile. Its contents were discarded.',
   TAB_OUTCOME_UNCERTAIN: 'Chrome did not confirm the tab.',
+  TAB_NOT_OWNED: 'The tab no longer belongs to this read, for example because it was pinned or moved. Its contents were discarded and it was left alone. Check Chrome.',
   TAB_NOT_CLOSED: 'The background tab may still be open. Close it in Chrome.',
 };
 const reasons: Record<string, string> = {
