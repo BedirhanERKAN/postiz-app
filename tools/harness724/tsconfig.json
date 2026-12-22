@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "target": "es2020",
+    "jsx": "react-jsx",
+    "incremental": false,
+    "importHelpers": false,
+    "types": ["node"]
+  },
+  "files": [
+    "../../apps/backend/src/api/routes/harness724.controller.ts",
+    "../../apps/frontend/src/app/(app)/(site)/harness724/page.tsx"
+  ]
+}

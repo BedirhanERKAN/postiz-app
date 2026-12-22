@@ -1,0 +1,179 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+export const origin = 'https://harness724.invalid';
+export type Asset = { type: string; bytes: Buffer };
+export type Job = {
+  org: string; draft: string; integration: string; revision: string;
+  account: string; profile: string; content: string; media: Asset[]; handoff?: boolean;
+};
+export type Tool = 'health' | 'new_tab' | 'snapshot';
+export type Mcp = (tool: Tool, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+type Evidence = { account: string; permalink: string; post: string; fingerprint: string };
+type Run = {
+  key: string; post: string; account: string; fingerprint: string;
+  status: 'REVIEW' | 'HANDOFF' | 'VERIFIED_SYNTHETIC';
+  reason: string; received: number; total: number;
+};
+type Statement = {
+  run(...args: (string | number)[]): { changes: number | bigint };
+  get(...args: string[]): unknown;
+};
+type Database = { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
+
+const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+const maxBytes = 20 * 1024 * 1024;
+const png = Buffer.from('89504e470d0a1a0a', 'hex');
+
+function validateAsset({ bytes, type }: Asset) {
+  const valid = (type === 'image/png' && bytes.subarray(0, 8).equals(png)) ||
+    (type === 'video/mp4' && bytes.length >= 16 && bytes.toString('ascii', 4, 8) === 'ftyp');
+  if (!valid || bytes.length > maxBytes) throw new Error('MEDIA_INVALID');
+}
+
+// The local receiver independently measures the stream and retains no media.
+export async function receive(
+  chunks: AsyncIterable<Buffer>,
+  expected: { type: string; size: number; sha256: string },
+  progress: (bytes: number) => void
+) {
+  if (!Number.isSafeInteger(expected.size) || expected.size < 8 || expected.size > maxBytes ||
+    !['image/png', 'video/mp4'].includes(expected.type)) throw new Error('MEDIA_INVALID');
+  const hash = createHash('sha256');
+  let size = 0;
+  let header = Buffer.alloc(0);
+  for await (const chunk of chunks) {
+    size += chunk.length;
+    if (size > expected.size) throw new Error('MEDIA_SIZE');
+    if (header.length < 16) header = Buffer.concat([header, chunk.subarray(0, 16 - header.length)]);
+    hash.update(chunk);
+    progress(size);
+  }
+  validateAsset({ type: expected.type, bytes: header });
+  if (size !== expected.size || hash.digest('hex') !== expected.sha256) throw new Error('MEDIA_CHECKSUM');
+}
+
+export async function profiles(call: Mcp): Promise<string[]> {
+  const health = await call('health', {});
+  const names: unknown = health.profiles;
+  if (health.status !== 'ready' || !Array.isArray(names) ||
+    names.some(name => typeof name !== 'string' || name.trim() !== name || !name || name.length > 60) ||
+    new Set(names).size !== names.length) throw new Error('PROFILE_UNAVAILABLE');
+  return names;
+}
+
+async function bind(job: Job, call: Mcp) {
+  if (!(await profiles(call)).includes(job.profile)) throw new Error('PROFILE_UNAVAILABLE');
+  const url = origin + '/compose';
+  const tab = await call('new_tab', { profile: job.profile, url, active: false });
+  if (tab.owned !== true || tab.profile !== job.profile || typeof tab.tabId !== 'number' ||
+    !Number.isSafeInteger(tab.tabId) || tab.tabId < 1 || typeof tab.browserId !== 'string' ||
+    !tab.browserId || typeof tab.connectionId !== 'string' || !tab.connectionId || tab.url !== url) {
+    throw new Error('TAB_BINDING');
+  }
+  const { tabId, browserId, connectionId } = tab;
+  const page = await call('snapshot', { profile: job.profile, tabId });
+  if (page.profile !== job.profile || page.tabId !== tabId || page.browserId !== browserId ||
+    page.connectionId !== connectionId || page.url !== url || page.complete !== true ||
+    page.verifiedAccount !== job.account) throw new Error('ACCOUNT_OR_TAB_BINDING');
+  return page.uploadAllowed === true ? page.verifiedAccount as string : null;
+}
+
+export function evidenceMatches(run: Run, evidence: Evidence) {
+  return evidence.account === run.account && evidence.post === run.post &&
+    evidence.fingerprint === run.fingerprint && evidence.permalink === origin + '/posts/' + run.post;
+}
+
+export function ledger(file: string) {
+  const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => Database };
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS runs (
+      key TEXT PRIMARY KEY, post TEXT NOT NULL, account TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+      received INTEGER NOT NULL, total INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, evidence TEXT NOT NULL);
+  `);
+  const keyFor = (org: string, draft: string) => digest(JSON.stringify([org, draft]));
+  const get = (key: string) => db.prepare('SELECT * FROM runs WHERE key = ?').get(key) as Run | undefined;
+  const set = (key: string, status: Run['status'], reason: string) =>
+    db.prepare("UPDATE runs SET status = ?, reason = ? WHERE key = ? AND status = 'REVIEW'").run(status, reason, key);
+  function review(org: string, draft: string) {
+    const key = keyFor(org, draft);
+    const run = get(key);
+    if (run?.status !== 'REVIEW') return run;
+    const receipt = db.prepare('SELECT evidence FROM receipts WHERE key = ?').get(key) as { evidence: string } | undefined;
+    if (receipt && evidenceMatches(run, JSON.parse(receipt.evidence))) set(key, 'VERIFIED_SYNTHETIC', 'EVIDENCE_MATCHED');
+    return get(key);
+  }
+
+  return {
+    close: () => db.close(),
+    status: (org: string, draft: string) => get(keyFor(org, draft)),
+    review,
+    async run(job: Job, call: Mcp, afterReceipt = () => {}) {
+      const key = keyFor(job.org, job.draft);
+      const media = job.media.map(asset => {
+        validateAsset(asset);
+        return { type: asset.type, size: asset.bytes.length, sha256: digest(asset.bytes) };
+      });
+      const total = media.reduce((sum, item) => sum + item.size, 0);
+      if (total > maxBytes || media.length > 10) throw new Error('MEDIA_INVALID');
+      const fingerprint = digest(JSON.stringify([
+        job.integration, job.revision, job.account, job.profile, job.content, media, job.handoff,
+      ]));
+      const post = randomUUID();
+      const inserted = db.prepare(`
+        INSERT OR IGNORE INTO runs VALUES (?, ?, ?, ?, 'REVIEW', 'OUTCOME_PENDING', 0, ?)
+      `).run(key, post, job.account, fingerprint, total);
+      if (!inserted.changes) {
+        const previous = get(key)!;
+        if (previous.fingerprint !== fingerprint) throw new Error('DRAFT_ALREADY_RESERVED');
+        return previous;
+      }
+
+      let observedAccount: string | null;
+      try {
+        observedAccount = await bind(job, call);
+        if (!observedAccount || job.handoff) {
+          set(key, 'HANDOFF', job.handoff ? 'MEDIA_OR_PROVIDER_UNSUPPORTED' : 'PROVIDER_UPLOAD_UNAVAILABLE');
+          return get(key)!;
+        }
+      } catch {
+        set(key, 'HANDOFF', 'PROFILE_ACCOUNT_OR_TAB_UNVERIFIED');
+        return get(key)!;
+      }
+
+      try {
+        let received = 0;
+        for (const [index, item] of media.entries()) {
+          const bytes = job.media[index].bytes;
+          async function* chunks() {
+            for (let offset = 0; offset < bytes.length; offset += 256) {
+              yield bytes.subarray(offset, offset + 256);
+              await new Promise(resolve => setImmediate(resolve));
+            }
+          }
+          await receive(chunks(), item, count => {
+            db.prepare('UPDATE runs SET received = ? WHERE key = ?').run(received + count, key);
+          });
+          received += item.size;
+        }
+        const evidence: Evidence = { account: observedAccount, permalink: origin + '/posts/' + post, post, fingerprint };
+        db.prepare('INSERT INTO receipts VALUES (?, ?)').run(key, JSON.stringify(evidence));
+        afterReceipt();
+        return review(job.org, job.draft)!;
+      } catch {
+        return get(key)!;
+      }
+    },
+  };
+}
+
+export function publicRun(run?: Run) {
+  if (!run) return null;
+  const { status, reason, received, total } = run;
+  return { status, reason, received, total,
+    permalink: status === 'VERIFIED_SYNTHETIC' ? origin + '/posts/' + run.post : undefined };
+}

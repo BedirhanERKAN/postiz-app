@@ -58,7 +58,10 @@ import { WalletProvider } from '@gitroom/backend/services/auth/providers/wallet.
 import { OauthProvider } from '@gitroom/backend/services/auth/providers/oauth.provider';
 import { StripeController } from '@gitroom/backend/api/routes/stripe.controller';
 
+import { Harness724Controller } from './routes/harness724.controller';
+
 const authenticatedController = [
+  Harness724Controller,
   UsersController,
   AnalyticsController,
   IntegrationsController,
