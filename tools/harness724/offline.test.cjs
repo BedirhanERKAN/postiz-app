@@ -3,11 +3,13 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { mkdtempSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { resolve, join } = require('node:path');
+const { join } = require('node:path');
 const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
+const { createElement } = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
 
 const output = process.env.H724_TEST_BUILD;
 const root = process.env.POSTIZ_HARNESS724_SCHEMA_ROOT;
@@ -123,6 +125,13 @@ test('tampered independent evidence cannot promote an uncertain run', async () =
     db.close();
     store.close();
   }
+});
+
+test('the Next route renders offline controls without a browser', () => {
+  const page = require(join(output, 'apps/frontend/src/app/(app)/(site)/harness724/page.js')).default;
+  const html = renderToStaticMarkup(createElement(page));
+  assert.match(html, /Browser Harness 724/);
+  assert.match(html, /Live pilot is disabled/);
 });
 
 test('Nest HTTP routes enforce tenant, membership, revision and disabled gate', async () => {

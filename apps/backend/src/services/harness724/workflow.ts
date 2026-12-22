@@ -49,7 +49,9 @@ export async function receive(
     progress(size);
   }
   validateAsset({ type: expected.type, bytes: header });
-  if (size !== expected.size || hash.digest('hex') !== expected.sha256) throw new Error('MEDIA_CHECKSUM');
+  const sha256 = hash.digest('hex');
+  if (size !== expected.size || sha256 !== expected.sha256) throw new Error('MEDIA_CHECKSUM');
+  return { type: expected.type, size, sha256 };
 }
 
 export async function profiles(call: Mcp): Promise<string[]> {
@@ -79,7 +81,7 @@ async function bind(job: Job, call: Mcp) {
 }
 
 export function evidenceMatches(run: Run, evidence: Evidence) {
-  return evidence.account === run.account && evidence.post === run.post &&
+  return Boolean(evidence) && evidence.account === run.account && evidence.post === run.post &&
     evidence.fingerprint === run.fingerprint && evidence.permalink === origin + '/posts/' + run.post;
 }
 
@@ -104,7 +106,15 @@ export function ledger(file: string) {
     const run = get(key);
     if (run?.status !== 'REVIEW') return run;
     const receipt = db.prepare('SELECT evidence FROM receipts WHERE key = ?').get(key) as { evidence: string } | undefined;
-    if (receipt && evidenceMatches(run, JSON.parse(receipt.evidence))) set(key, 'VERIFIED_SYNTHETIC', 'EVIDENCE_MATCHED');
+    if (receipt) {
+      let evidence: Evidence;
+      try {
+        evidence = JSON.parse(receipt.evidence);
+      } catch {
+        return run;
+      }
+      if (evidenceMatches(run, evidence)) set(key, 'VERIFIED_SYNTHETIC', 'EVIDENCE_MATCHED');
+    }
     return get(key);
   }
 
@@ -120,9 +130,10 @@ export function ledger(file: string) {
       });
       const total = media.reduce((sum, item) => sum + item.size, 0);
       if (total > maxBytes || media.length > 10) throw new Error('MEDIA_INVALID');
-      const fingerprint = digest(JSON.stringify([
-        job.integration, job.revision, job.account, job.profile, job.content, media, job.handoff,
+      const fingerprintFor = (account: string, attachments: typeof media) => digest(JSON.stringify([
+        job.integration, job.revision, account, job.profile, job.content, attachments, job.handoff,
       ]));
+      const fingerprint = fingerprintFor(job.account, media);
       const post = randomUUID();
       const inserted = db.prepare(`
         INSERT OR IGNORE INTO runs VALUES (?, ?, ?, ?, 'REVIEW', 'OUTCOME_PENDING', 0, ?)
@@ -147,6 +158,7 @@ export function ledger(file: string) {
 
       try {
         let received = 0;
+        const checkedMedia: typeof media = [];
         for (const [index, item] of media.entries()) {
           const bytes = job.media[index].bytes;
           async function* chunks() {
@@ -155,12 +167,18 @@ export function ledger(file: string) {
               await new Promise(resolve => setImmediate(resolve));
             }
           }
-          await receive(chunks(), item, count => {
+          const checked = await receive(chunks(), item, count => {
             db.prepare('UPDATE runs SET received = ? WHERE key = ?').run(received + count, key);
           });
-          received += item.size;
+          checkedMedia.push(checked);
+          received += checked.size;
         }
-        const evidence: Evidence = { account: observedAccount, permalink: origin + '/posts/' + post, post, fingerprint };
+        const evidence: Evidence = {
+          account: observedAccount,
+          permalink: origin + '/posts/' + post,
+          post,
+          fingerprint: fingerprintFor(observedAccount, checkedMedia),
+        };
         db.prepare('INSERT INTO receipts VALUES (?, ?)').run(key, JSON.stringify(evidence));
         afterReceipt();
         return review(job.org, job.draft)!;
