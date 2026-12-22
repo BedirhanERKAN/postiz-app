@@ -1,13 +1,14 @@
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException,
-  Get, Header, NotFoundException, Param, Post, Req, ServiceUnavailableException,
+  Get, Header, HttpException, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
 import { fixtures } from '../../services/harness724/fixtures';
-import { withLocalHarness, accounts } from '../../services/harness724/mcp';
+import { handoffs, publicHandoff, siteAccepts, sites } from '../../services/harness724/local';
+import { withLocalHarness, withMacHarness, accounts } from '../../services/harness724/mcp';
 import { ledger, profiles, publicRun } from '../../services/harness724/workflow';
 import type { Asset } from '../../services/harness724/workflow';
 
@@ -19,8 +20,33 @@ function eligible(org: string): Prisma.PostWhereInput {
     releaseId: null, releaseURL: null, publishedAt: null, submittedForOrderId: null,
     childrenPost: { none: { deletedAt: null } },
     integration: { is: { organizationId: org, disabled: false, deletedAt: null,
-      inBetweenSteps: false, providerIdentifier: { in: ['instagram', 'tiktok'] } } },
+      inBetweenSteps: false, providerIdentifier: { in: [...sites.keys()] } } },
   };
+}
+
+// A proxied request does not come from the person at this Mac.
+function direct(req: Session) {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') &&
+    !req.headers.forwarded && !req.headers['x-forwarded-for'];
+}
+
+function mediaCount(image: string | null) {
+  try {
+    const items: unknown = JSON.parse(image ?? '[]');
+    return Array.isArray(items) ? items.length : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function refused(error: unknown): HttpException {
+  if (error instanceof HttpException) return error;
+  const message = error instanceof Error ? error.message : '';
+  if (message === 'DRAFT_ALREADY_RESERVED') return new ConflictException('Draft already reserved for review');
+  if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT'].includes(message)) {
+    return new BadRequestException(message);
+  }
+  return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
 @Controller('/harness724')
@@ -28,19 +54,38 @@ export class Harness724Controller {
   constructor(private readonly db: PrismaService) {}
 
   private async scope(req: Session) {
-    if (process.env.POSTIZ_HARNESS724_MODE !== 'offline') throw new NotFoundException();
+    const mode = process.env.POSTIZ_HARNESS724_MODE;
+    if (mode !== 'offline' && mode !== 'local') throw new NotFoundException();
     const root = process.env.POSTIZ_HARNESS724_SCHEMA_ROOT;
     const file = process.env.POSTIZ_HARNESS724_LEDGER;
     const org = req.org?.id;
     const user = req.user?.id;
     if (!org || !user || req.cookies?.impersonate || req.headers.impersonate) throw new ForbiddenException();
+    // Local mode drives the owner's own Chrome, so exactly one named user may reach it.
+    if (mode === 'local' && (process.platform !== 'darwin' || user !== process.env.POSTIZ_HARNESS724_OWNER || !direct(req))) {
+      throw new ForbiddenException();
+    }
     const membership = await this.db.userOrganization.findFirst({
-      where: { userId: user, organizationId: org, disabled: false, role: { in: ['ADMIN', 'SUPERADMIN'] } },
+      where: { userId: user, organizationId: org, disabled: false, role: { in: mode === 'local' ? ['SUPERADMIN'] : ['ADMIN', 'SUPERADMIN'] } },
       select: { id: true },
     });
     if (!membership) throw new ForbiddenException();
     if (!root || !file || !isAbsolute(root) || !isAbsolute(file)) throw new ServiceUnavailableException();
-    return { org, root, file };
+    const directory = process.env.POSTIZ_HARNESS724_HANDOFF;
+    if (mode === 'local' && (!directory || !isAbsolute(directory))) throw new ServiceUnavailableException();
+    return { org, root, file, directory: mode === 'local' ? directory : undefined };
+  }
+
+  private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
+    let store: S | undefined;
+    try {
+      store = open();
+      return await operation(store);
+    } catch (error) {
+      throw refused(error);
+    } finally {
+      store?.close();
+    }
   }
 
   private async draft(org: string, id: string) {
@@ -56,13 +101,17 @@ export class Harness724Controller {
   @Get()
   @Header('Cache-Control', 'no-store')
   async options(@Req() req: Session) {
-    const { org, root } = await this.scope(req);
+    const { org, root, directory } = await this.scope(req);
     const drafts = await this.db.post.findMany({
       where: eligible(org), take: 100, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       select: { id: true, updatedAt: true, integration: { select: { name: true, providerIdentifier: true } } },
     });
     try {
-      return { drafts, profiles: await withLocalHarness(root, profiles), pilotEnabled: false };
+      return {
+        mode: directory ? 'local' : 'offline', drafts, pilotEnabled: false,
+        // Saved handoffs stay readable while the owner's Chrome is disconnected.
+        profiles: await (directory ? withMacHarness(root, profiles).catch((): string[] => []) : withLocalHarness(root, profiles)),
+      };
     } catch {
       throw new ServiceUnavailableException('Harness MCP schemas unavailable');
     }
@@ -71,37 +120,56 @@ export class Harness724Controller {
   @Get(':id')
   @Header('Cache-Control', 'no-store')
   async status(@Req() req: Session, @Param('id') id: string) {
-    const { org, file } = await this.scope(req);
+    const { org, file, directory } = await this.scope(req);
     await this.draft(org, id);
-    const store = ledger(file);
-    try {
-      return { run: publicRun(store.status(org, id)) };
-    } finally {
-      store.close();
-    }
+    if (directory) return this.withStore(() => handoffs(file, directory), store => ({ run: publicHandoff(store.status(org, id)) }));
+    return this.withStore(() => ledger(file), store => ({ run: publicRun(store.status(org, id)) }));
   }
 
   @Post(':id/review')
   async review(@Req() req: Session, @Param('id') id: string) {
-    const { org, file } = await this.scope(req);
+    const { org, file, directory } = await this.scope(req);
+    // Review reads synthetic receipts, which say nothing about a local run.
+    if (directory) throw new NotFoundException();
     await this.draft(org, id);
-    const store = ledger(file);
-    try {
-      return { run: publicRun(store.review(org, id)) };
-    } finally {
-      store.close();
-    }
+    return this.withStore(() => ledger(file), store => ({ run: publicRun(store.review(org, id)) }));
+  }
+
+  // The raw bytes of one file the owner picked in the panel.
+  @Post(':id/media')
+  async media(@Req() req: Session, @Param('id') id: string,
+    @Query('type') type: string, @Query('size') size: string, @Query('sha256') sha256: string) {
+    const { org, file, directory } = await this.scope(req);
+    if (!directory) throw new NotFoundException();
+    if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['content-length'] !== size ||
+      typeof type !== 'string' || typeof sha256 !== 'string') throw new BadRequestException('MEDIA_INVALID');
+    await this.draft(org, id);
+    return this.withStore(() => handoffs(file, directory), async store => {
+      await store.stage(org, id, { type, size: Number(size), sha256 }, req);
+      return { sha256 };
+    });
   }
 
   @Post(':id')
   async run(@Req() req: Session, @Param('id') id: string, @Body() body: unknown) {
-    const { org, root, file } = await this.scope(req);
-    const { profile, revision } = (body ?? {}) as { profile?: unknown; revision?: unknown };
-    if (typeof profile !== 'string' || !accounts.has(profile) || typeof revision !== 'string') {
+    const { org, root, file, directory } = await this.scope(req);
+    const { profile, revision, files } = (body ?? {}) as { profile?: unknown; revision?: unknown; files?: unknown };
+    if (typeof profile !== 'string' || (!directory && !accounts.has(profile)) || typeof revision !== 'string') {
       throw new BadRequestException('Select an exact profile and draft revision');
     }
     const draft = await this.draft(org, id);
     if (revision !== draft.updatedAt.toISOString()) throw new ConflictException('Draft changed');
+    if (directory) {
+      if (!Array.isArray(files) || files.some(item => typeof item !== 'string') || files.length !== mediaCount(draft.image)) {
+        throw new BadRequestException('Select one file for each media item in the draft');
+      }
+      return this.withStore(() => handoffs(file, directory), async store => ({
+        run: publicHandoff(await withMacHarness(root, call => store.run({
+          org, draft: id, integration: draft.integrationId, revision, provider: draft.integration.providerIdentifier,
+          profile, account: draft.integration.internalId, content: draft.content, files,
+        }, call))),
+      }));
+    }
     const media: Asset[] = [];
     let handoff = false;
     try {
@@ -115,25 +183,14 @@ export class Harness724Controller {
     } catch {
       handoff = true;
     }
-    if (draft.integration.providerIdentifier === 'tiktok' &&
-      (media.length !== 1 || media[0].type !== 'video/mp4')) handoff = true;
-    if (!draft.content.trim() && !media.length) handoff = true;
+    if (!siteAccepts(draft.integration.providerIdentifier, media)) handoff = true;
 
-    const store = ledger(file);
-    try {
-      const run = await withLocalHarness(root, call => store.run({
+    return this.withStore(() => ledger(file), async store => ({
+      run: publicRun(await withLocalHarness(root, call => store.run({
         org, draft: id, integration: draft.integrationId, revision,
         profile, account: draft.integration.internalId, content: draft.content,
         media: handoff ? [] : media, handoff,
-      }, call));
-      return { run: publicRun(run) };
-    } catch (error) {
-      if (error instanceof Error && error.message === 'DRAFT_ALREADY_RESERVED') {
-        throw new ConflictException('Draft already reserved for review');
-      }
-      throw new ServiceUnavailableException('Offline rehearsal unavailable');
-    } finally {
-      store.close();
-    }
+      }, call))),
+    }));
   }
 }

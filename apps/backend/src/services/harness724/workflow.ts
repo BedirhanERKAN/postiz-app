@@ -6,7 +6,7 @@ export type Job = {
   org: string; draft: string; integration: string; revision: string;
   account: string; profile: string; content: string; media: Asset[]; handoff?: boolean;
 };
-export type Tool = 'health' | 'new_tab' | 'snapshot';
+export type Tool = 'health' | 'new_tab' | 'snapshot' | 'get_state';
 export type Mcp = (tool: Tool, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 type Evidence = { account: string; permalink: string; post: string; fingerprint: string };
 type Run = {
@@ -17,27 +17,38 @@ type Run = {
 type Statement = {
   run(...args: (string | number)[]): { changes: number | bigint };
   get(...args: string[]): unknown;
+  all(...args: string[]): unknown[];
 };
 type Database = { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
 
-const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
-const maxBytes = 20 * 1024 * 1024;
-const png = Buffer.from('89504e470d0a1a0a', 'hex');
+export type Media = { type: string; size: number; sha256: string };
+export type Limits = { bytes: number; types: Map<string, (header: Buffer) => boolean> };
 
-function validateAsset({ bytes, type }: Asset) {
-  const valid = (type === 'image/png' && bytes.subarray(0, 8).equals(png)) ||
-    (type === 'video/mp4' && bytes.length >= 16 && bytes.toString('ascii', 4, 8) === 'ftyp');
-  if (!valid || bytes.length > maxBytes) throw new Error('MEDIA_INVALID');
+export const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+export const keyFor = (org: string, draft: string) => digest(JSON.stringify([org, draft]));
+const png = Buffer.from('89504e470d0a1a0a', 'hex');
+export const rehearsalLimits: Limits = {
+  bytes: 20 * 1024 * 1024,
+  types: new Map([
+    ['image/png', header => header.subarray(0, 8).equals(png)],
+    ['video/mp4', header => header.length >= 16 && header.toString('ascii', 4, 8) === 'ftyp'],
+  ]),
+};
+const maxBytes = rehearsalLimits.bytes;
+
+function validateAsset({ bytes, type }: Asset, limits = rehearsalLimits) {
+  if (!limits.types.get(type)?.(bytes) || bytes.length > limits.bytes) throw new Error('MEDIA_INVALID');
 }
 
 // The local receiver independently measures the stream and retains no media.
 export async function receive(
   chunks: AsyncIterable<Buffer>,
-  expected: { type: string; size: number; sha256: string },
-  progress: (bytes: number) => void
-) {
-  if (!Number.isSafeInteger(expected.size) || expected.size < 8 || expected.size > maxBytes ||
-    !['image/png', 'video/mp4'].includes(expected.type)) throw new Error('MEDIA_INVALID');
+  expected: Media,
+  progress: (bytes: number) => void,
+  limits = rehearsalLimits
+): Promise<Media> {
+  if (!Number.isSafeInteger(expected.size) || expected.size < 8 || expected.size > limits.bytes ||
+    !limits.types.has(expected.type)) throw new Error('MEDIA_INVALID');
   const hash = createHash('sha256');
   let size = 0;
   let header = Buffer.alloc(0);
@@ -48,7 +59,7 @@ export async function receive(
     hash.update(chunk);
     progress(size);
   }
-  validateAsset({ type: expected.type, bytes: header });
+  validateAsset({ type: expected.type, bytes: header }, limits);
   const sha256 = hash.digest('hex');
   if (size !== expected.size || sha256 !== expected.sha256) throw new Error('MEDIA_CHECKSUM');
   return { type: expected.type, size, sha256 };
@@ -63,16 +74,20 @@ export async function profiles(call: Mcp): Promise<string[]> {
   return names;
 }
 
+export function ownedTab(tab: Record<string, unknown>, profile: string) {
+  const { tabId, browserId, connectionId } = tab;
+  if (tab.owned !== true || tab.profile !== profile || typeof tabId !== 'number' ||
+    !Number.isSafeInteger(tabId) || tabId < 1 || typeof browserId !== 'string' || !browserId ||
+    typeof connectionId !== 'string' || !connectionId) throw new Error('TAB_BINDING');
+  return { tabId, browserId, connectionId };
+}
+
 async function bind(job: Job, call: Mcp) {
   if (!(await profiles(call)).includes(job.profile)) throw new Error('PROFILE_UNAVAILABLE');
   const url = origin + '/compose';
   const tab = await call('new_tab', { profile: job.profile, url, active: false });
-  if (tab.owned !== true || tab.profile !== job.profile || typeof tab.tabId !== 'number' ||
-    !Number.isSafeInteger(tab.tabId) || tab.tabId < 1 || typeof tab.browserId !== 'string' ||
-    !tab.browserId || typeof tab.connectionId !== 'string' || !tab.connectionId || tab.url !== url) {
-    throw new Error('TAB_BINDING');
-  }
-  const { tabId, browserId, connectionId } = tab;
+  const { tabId, browserId, connectionId } = ownedTab(tab, job.profile);
+  if (tab.url !== url) throw new Error('TAB_BINDING');
   const page = await call('snapshot', { profile: job.profile, tabId });
   if (page.profile !== job.profile || page.tabId !== tabId || page.browserId !== browserId ||
     page.connectionId !== connectionId || page.url !== url || page.complete !== true ||
@@ -85,11 +100,16 @@ export function evidenceMatches(run: Run, evidence: Evidence) {
     evidence.fingerprint === run.fingerprint && evidence.permalink === origin + '/posts/' + run.post;
 }
 
-export function ledger(file: string) {
+export function openDatabase(file: string) {
   const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => Database };
   const db = new DatabaseSync(file);
+  db.exec('PRAGMA busy_timeout = 5000');
+  return db;
+}
+
+export function ledger(file: string) {
+  const db = openDatabase(file);
   db.exec(`
-    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS runs (
       key TEXT PRIMARY KEY, post TEXT NOT NULL, account TEXT NOT NULL,
       fingerprint TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
@@ -97,7 +117,6 @@ export function ledger(file: string) {
     );
     CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, evidence TEXT NOT NULL);
   `);
-  const keyFor = (org: string, draft: string) => digest(JSON.stringify([org, draft]));
   const get = (key: string) => db.prepare('SELECT * FROM runs WHERE key = ?').get(key) as Run | undefined;
   const set = (key: string, status: Run['status'], reason: string) =>
     db.prepare("UPDATE runs SET status = ?, reason = ? WHERE key = ? AND status = 'REVIEW'").run(status, reason, key);

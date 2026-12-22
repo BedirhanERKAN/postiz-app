@@ -15,16 +15,56 @@ type Peer = {
 };
 
 type Client = Peer & {
+  getServerVersion(): { name: string } | undefined;
   callTool(request: { name: string; arguments: Record<string, unknown> }, schema?: undefined,
-    options?: { timeout: number }): Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> }>;
+    options?: { timeout: number }): Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> & { error?: { code?: unknown } } }>;
 };
+
+async function withClient<T>(root: string, transport: unknown, timeout: number, operation: (call: Mcp) => Promise<T>) {
+  const { Client } = createRequire(resolve(root, 'package.json'))('@modelcontextprotocol/sdk/client/index.js') as {
+    Client: new (info: { name: string; version: string }) => Client;
+  };
+  const client = new Client({ name: 'postiz-harness724', version: '1.0.0' });
+  try {
+    await client.connect(transport);
+    if (client.getServerVersion()?.name !== 'browser-assistants') throw new Error('HARNESS_IDENTITY');
+    return await operation(async (tool, args) => {
+      const result = await client.callTool({ name: 'browser_' + tool, arguments: args }, undefined, { timeout });
+      if (result.isError || !result.structuredContent) {
+        // Keep only the Harness error code. Its message can quote page or profile data.
+        const code = result.structuredContent?.error?.code;
+        throw Object.assign(new Error('MCP_REFUSED'), { code: typeof code === 'string' ? code : undefined });
+      }
+      return result.structuredContent;
+    });
+  } finally {
+    await client.close();
+  }
+}
+
+// The Harness stdio client reads its own private client file on this Mac. The
+// MCP SDK passes it HOME, PATH and similar basics, never the Postiz environment.
+export async function withMacHarness<T>(root: string, operation: (call: Mcp) => Promise<T>) {
+  const { StdioClientTransport } = createRequire(resolve(root, 'package.json'))('@modelcontextprotocol/sdk/client/stdio.js') as {
+    StdioClientTransport: new (options: { command: string; args: string[]; cwd: string; stderr: 'ignore' }) => unknown;
+  };
+  const transport = new StdioClientTransport({
+    command: process.env.POSTIZ_HARNESS724_NODE || process.execPath,
+    args: [resolve(root, 'server/stdio.mjs'), 'postiz'], cwd: root, stderr: 'ignore',
+  });
+  // The stdio client itself gives up on the gateway after 70 seconds.
+  return withClient(root, transport, 75000, call => operation(async (tool, args) => {
+    const result = await call(tool, args);
+    if (tool === 'health' && (result.server !== 'browser-assistants' || result.protocolVersion !== 1)) {
+      throw new Error('HARNESS_IDENTITY');
+    }
+    return result;
+  }));
+}
 
 // Each offline request loads the real schemas into an isolated in-memory session.
 export async function withLocalHarness<T>(root: string, operation: (call: Mcp) => Promise<T>) {
   const local = createRequire(resolve(root, 'package.json'));
-  const { Client } = local('@modelcontextprotocol/sdk/client/index.js') as {
-    Client: new (info: { name: string; version: string }) => Client;
-  };
   const { InMemoryTransport } = local('@modelcontextprotocol/sdk/inMemory.js') as {
     InMemoryTransport: { createLinkedPair(): [unknown, unknown] };
   };
@@ -51,16 +91,10 @@ export async function withLocalHarness<T>(root: string, operation: (call: Mcp) =
     }
     throw new Error('FIXTURE_OPERATION_DENIED');
   }, { mode: 'salt-okuma' });
-  const client = new Client({ name: 'postiz-harness724-offline', version: '1.0.0' });
   try {
     await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    return await operation(async (tool, args) => {
-      const result = await client.callTool({ name: 'browser_' + tool, arguments: args }, undefined, { timeout: 5000 });
-      if (result.isError || !result.structuredContent) throw new Error('MCP_REFUSED');
-      return result.structuredContent;
-    });
+    return await withClient(root, clientTransport, 5000, operation);
   } finally {
-    await Promise.allSettled([client.close(), server.close()]);
+    await server.close();
   }
 }

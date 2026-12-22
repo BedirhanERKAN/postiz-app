@@ -24,7 +24,8 @@ operator-controlled because the backend loads its MCP tool module as code.
 Distribute the same database file to successive runs of the single local backend
 instance by keeping it in a persistent private directory. Keep it outside the
 repository and web roots. The feature is unavailable when the mode is unset or
-has any value other than `offline`. There is no live mode in this branch.
+has any value other than `offline` or `local`. The rest of this section covers
+`offline`. See [Local Mac handoff](#local-mac-handoff) for `local`.
 
 Seed a standalone `DRAFT` in the test organization with an active
 `instagram` or `tiktok` integration and synthetic caption text. Use
@@ -40,8 +41,8 @@ The Post `image` column is a JSON string containing an array of media
 descriptors. Supported fixture descriptors are
 `[{"path":"harness724:pixel.png"}]` and
 `[{"path":"harness724:clip.mp4"}]`. TikTok rehearsal requires a single MP4.
-Instagram rehearsal also accepts an empty media array with a caption. The local
-receiver checks the type signature, declared byte count, SHA-256 digest and
+Instagram rehearsal requires one to ten items. A draft without media goes to
+human handoff. The local receiver checks the type signature, declared byte count, SHA-256 digest and
 20 MiB combined limit. It does not decode media. Unknown paths require human
 handoff. The backend does not open draft URLs or filesystem media paths.
 
@@ -64,12 +65,76 @@ and the workflow does not replay the transfer. Preserve that reservation if
 the process exits during a run. Handoff asks an operator to resolve capability
 or binding problems and leaves all external actions outside the rehearsal.
 
-This branch stops at offline acceptance. It does not start the installed
+Offline mode stops at offline acceptance. It does not start the installed
 Harness gateway, access Chrome profiles or social sites, or send a publication.
 The live provider identity, permitted upload mechanism, and independently
 retrieved provider receipt still need owner-approved pilot acceptance. Fixture
 identity and receipt fields are supplied by the synthetic provider and cannot
 serve as evidence from a live provider.
+
+## Local Mac handoff
+
+`local` mode opens the provider page in the owner's own Chrome and prepares
+the selected media for the person to attach. It has been tested only with a
+synthetic gateway. No live pilot has run, and using it needs the owner's go-ahead.
+
+The Postiz backend must run on the same Mac as the installed Harness, as the
+same desktop user. Add these settings to the ones above, with the mode changed:
+
+```sh
+umask 077
+mkdir /absolute/path/to/private-handoff
+export POSTIZ_HARNESS724_MODE=local
+export POSTIZ_HARNESS724_OWNER=<Postiz user id>
+export POSTIZ_HARNESS724_HANDOFF=/absolute/path/to/private-handoff
+export POSTIZ_HARNESS724_NODE=/absolute/path/to/node24
+```
+
+Harness needs Node 24 or later and Postiz pins Node 22. `POSTIZ_HARNESS724_NODE`
+selects the Node binary for the Harness client. Without it the backend's own Node is used.
+
+Every request must come from the named owner, who must be a superadmin of the
+organization, over a direct loopback connection on macOS. Impersonated and
+proxied requests are refused. The handoff directory must belong to the backend
+user with no group or other access.
+
+1. The panel lists the exact names from `browser_health.profiles`. Nothing is opened.
+2. The owner picks one local file per media item in the draft and puts them in
+   order. PNG, JPEG and MP4 files up to 256 MiB are accepted. TikTok takes one MP4.
+3. The page computes each SHA-256 and sends the bytes over loopback. The
+   backend measures type signature, size and digest, and only then gives the
+   file its final name. It measures the stored files again before the browser step.
+4. The draft is reserved. The backend then calls `browser_new_tab` for the fixed
+   Instagram or TikTok address and `browser_get_state` to check profile,
+   connection, tab and origin. It calls no other tool and reads no page content.
+5. The panel shows the file paths. Harness cannot fill file inputs, so the
+   owner attaches the files, enters the caption, checks the account and posts by hand.
+
+The backend starts the existing `server/stdio.mjs` client. That client reads its
+own private client file. The child process gets `HOME`, `LOGNAME`, `PATH`, `SHELL`,
+`TERM` and `USER`, and no Postiz settings or integration tokens.
+The Harness site policy stays in charge, and a refusal ends the run.
+
+### What is not verified
+
+Harness does not report which account is signed in, whether a file was
+attached, or the address of a published post. Postiz has no independent trusted
+source for these in this mode. The panel always shows account, attached media
+and permalink as `UNVERIFIED`, and no local run can become verified. Fields with
+such names in a Harness reply are ignored. Synthetic receipts live in separate
+tables and `Review evidence` does not exist in local mode. The digest check
+proves that the backend holds the bytes the owner selected. It does not prove
+they are the same media as in the Postiz draft.
+
+### Reservations and retained files
+
+A local run is never repeated. If the tab call fails after the reservation, the
+result stays `TAB_OUTCOME_UNCERTAIN` and the owner checks Chrome. Posting by hand
+does not update the Postiz draft, so the owner must make sure it is not also scheduled.
+
+Postiz never deletes staged media. Each draft has its own folder, limited to 20
+files including interrupted `.part` files. Remove folders by hand after
+posting. The same picture cannot be staged twice in one draft.
 
 ## Offline verification
 
@@ -85,6 +150,8 @@ synthetic request context and a Prisma fixture, static rendering of the Next
 page, real MCP schemas, exact profile switching, binding failures, upload
 integrity, durable idempotency, ambiguous outcomes and receipt mismatches. It
 does not exercise the full Postiz sign-in flow or a PostgreSQL instance. The
+local suite starts the real Harness stdio client against a synthetic loopback
+gateway with an isolated home directory, and simulates only the macOS check. The
 runner leaves temporary build and ledger files in the OS temporary directory.
 
 The branch starts at `a8de3e4`. Commit `f71a4c3` adds the authenticated
