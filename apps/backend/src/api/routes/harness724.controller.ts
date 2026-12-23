@@ -4,15 +4,16 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
 import { checkStaged, choices, onLoopback, prepare, preview, testComposer } from '../../services/harness724/composer';
 import { discover, socialSites } from '../../services/harness724/discovery';
 import { fixtures } from '../../services/harness724/fixtures';
-import { handoffs, publicHandoff, siteAccepts, sites } from '../../services/harness724/local';
+import { handoffs, privateFolder, publicHandoff, siteAccepts, sites } from '../../services/harness724/local';
 import { inventory } from '../../services/harness724/inventory';
 import { withLocalHarness, withMacHarness, accounts } from '../../services/harness724/mcp';
-import { ledger, profiles, publicRun } from '../../services/harness724/workflow';
+import { previewFiles, previews, stagePreview } from '../../services/harness724/preview130';
+import { keyFor, ledger, profiles, publicRun } from '../../services/harness724/workflow';
 import type { Asset, Mcp } from '../../services/harness724/workflow';
 
 type Session = Request & { org?: { id: string }; user?: { id: string } };
@@ -53,9 +54,10 @@ function refused(error: unknown): HttpException {
     return new BadRequestException(message);
   }
   if (['PROFILE_NOT_LISTED', 'BRAND_INVALID'].includes(message)) return new BadRequestException(message);
-  if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN'].includes(message)) return new NotFoundException(message);
+  if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN', 'PREVIEW_UNKNOWN'].includes(message)) return new NotFoundException(message);
   if (['REFRESH_RUNNING', 'ALIAS_IN_USE', 'TARGET_STALE', 'TARGET_HAS_BRAND', 'AMBIGUOUS_TARGET', 'TARGET_UNCONFIRMED',
-    'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH', 'TARGET_CHANGED', 'PREPARATION_OPEN'].includes(message)) return new ConflictException(message);
+    'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH', 'CHANNEL_UNPROVEN', 'TARGET_CHANGED', 'PREPARATION_OPEN',
+    'UPLOAD_RUNNING', 'BRIDGE_NOT_RUNNING', 'BRIDGE_MODE'].includes(message)) return new ConflictException(message);
   return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
@@ -231,6 +233,61 @@ export class Harness724Controller {
     if (typeof id !== 'string' || typeof reviewed !== 'string') throw new BadRequestException('Name the outcome you reviewed');
     await this.withStore(() => inventory(scope.file), store => store.clear(scope.org, id, reviewed, scope.user));
     return this.inventoryView(scope);
+  }
+
+  // Previews run in the bridge that the owner starts on this Mac. Files wait in a private folder of their own.
+  private previewScope({ org, user, file, directory, test }: { org: string; user: string; file: string; directory?: string; test?: string }) {
+    if (!directory) throw new NotFoundException();
+    const shared = process.env.POSTIZ_HARNESS724_PREVIEW130_DIR;
+    if (!shared || !isAbsolute(shared)) throw new ServiceUnavailableException('PREVIEW_UNAVAILABLE');
+    return { staged: join(directory, 'preview130', keyFor(org, user)), open: () => {
+      privateFolder(directory);
+      return previews(file, resolve(shared), Boolean(test));
+    } };
+  }
+
+  // The raw bytes of one file for a preview. Its name is checked but never becomes a path here.
+  @Post('preview130/media')
+  async previewMedia(@Req() req: Session, @Query('name') name: string, @Query('type') type: string,
+    @Query('size') size: string, @Query('sha256') sha256: string) {
+    const { staged, open } = this.previewScope(await this.scope(req));
+    if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['content-length'] !== size) throw new BadRequestException('MEDIA_INVALID');
+    return this.withStore(open, async () => {
+      const [media] = previewFiles([{ name, type, size: Number(size), sha256 }]);
+      await stagePreview(staged, media, req);
+      return { sha256 };
+    });
+  }
+
+  // Asks for one preview of the account behind a Postiz channel. It answers at once and never publishes.
+  @Post('preview130')
+  async startPreview(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.scope(req);
+    const { org, user, file } = scope;
+    const { staged, open } = this.previewScope(scope);
+    const { integrationId, profile, target: id, files } = (body ?? {}) as Record<string, unknown>;
+    if (Object.keys(body ?? {}).sort().join() !== 'files,integrationId,profile,target' || typeof integrationId !== 'string' || !integrationId ||
+      typeof profile !== 'string' || !profile || profile.length > 60 || typeof id !== 'string') throw new BadRequestException('PREVIEW_INVALID');
+    return this.withStore(open, async store => {
+      const chosen = previewFiles(files);
+      const channel = await this.db.integration.findFirst({
+        where: { id: integrationId, organizationId: org, disabled: false, deletedAt: null, inBetweenSteps: false },
+        select: { providerIdentifier: true, internalId: true, profile: true },
+      });
+      if (!channel) throw new NotFoundException('CHANNEL_UNKNOWN');
+      const [platform, site] = [...socialSites].find(([, item]) => item.providers.includes(channel.providerIdentifier)) ?? [];
+      if (!platform || !site?.composer) throw new ConflictException(site?.autosaves ? 'DRAFT_AUTOSAVE' : 'COMPOSER_UNKNOWN');
+      const target = await this.withStore(() => inventory(file), accounts => accounts.channelTarget(org, profile, id,
+        { provider: channel.providerIdentifier, internalId: channel.internalId, handle: channel.profile }));
+      return store.start({ org, operator: user, integration: integrationId, platform, profile, account: target.handle, files: chosen }, staged);
+    });
+  }
+
+  @Get('preview130/:id')
+  @Header('Cache-Control', 'no-store')
+  async previewStatus(@Req() req: Session, @Param('id') id: string) {
+    const scope = await this.scope(req);
+    return this.withStore(this.previewScope(scope).open, store => store.status(scope.org, scope.user, id));
   }
 
   @Post('inventory/brands')

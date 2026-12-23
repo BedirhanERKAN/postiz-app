@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+// The owner's side of the panel preview. See CONTRACT.md. Runs as the ordinary Mac user, has no
+// rights of its own and never runs sudo: the owner approves each request in Terminal.
+//   node bridge.mjs watch --dir <folder> [--session-script <file>] [--app <folder>] [--look <s>]
+//   node bridge.mjs run <job> --dir <folder> [same options]
+//   node bridge.mjs mock --dir <folder> [--scenario <name>] [--pace <ms>] | --list
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { abandonedJobs, cancelled, checkDirectory, checkFiles, claim, firstStatus, HEARTBEAT_MS, JOB, readRequest, readStatus, statusWriter, waitingJobs, writeBridge } from './ipc.mjs';
+import { codeOf, conclude, preview, windDown } from './flow.mjs';
+import { APP, attach, checkScript, leaseStatus, openSession, privateFolder } from './session.mjs';
+
+const SELF = fileURLToPath(import.meta.url), FAKE = fileURLToPath(new URL('./fake-session.mjs', import.meta.url));
+const TIME = { settle: 750, polls: 20, approval: 2000, tab: 90_000, tabPoll: 2000, look: 20_000 };
+const say = text => process.stdout.write(text + '\n');
+const quote = value => /^[A-Za-z0-9_./:=@-]+$/.test(value) ? value : "'" + String(value).replaceAll("'", "'\\''") + "'";
+
+// The documented owner command, with every approved value in it.
+export const approvalCommand = scope => ['sudo', 'browser-assistants', 'upload-lease', 'approve', '--request', scope.requestId, '--session', scope.session, '--profile', scope.profile,
+  '--origin', scope.origin, '--account', scope.account, '--minutes', String(scope.minutes), ...Object.entries(scope.files).flatMap(([name, hash]) => ['--file', name + '=' + hash])].map(quote).join(' ');
+
+// What the guard needs if this process disappears. Lives in the private folder, not in the job.
+function keepLedger(folder, value) {
+  const path = join(folder, 'guard.json');
+  writeFileSync(path + '.tmp', JSON.stringify(value), { mode: 0o600 }); renameSync(path + '.tmp', path);
+}
+const settle = (status, reason, cleanup) => {
+  // The cleanup may have closed a tab that could not be closed before.
+  const files = status.files.map(file => file.attached !== 'NO' && file.discarded === 'NO' && cleanup.tabs === 'CLOSED' ? { ...file, discarded: 'TAB_CLOSED' } : file);
+  return { files, cleanup, ...conclude({ files }, reason, cleanup) };
+};
+
+export async function runJob(options, job, signal) {
+  const { directory, script, app, node, lease, env = {}, time = TIME, mock = false, guard = true } = options;
+  let request, reason = null;
+  try { request = await readRequest(directory, job); } catch (error) { reason = error.message; }
+  const report = await claim(directory, firstStatus(job, request?.files ?? [], mock));
+  if (!report) return null; // Another bridge has it.
+  if (reason) return report.finish({ outcome: 'REFUSED', reason });
+
+  const ledger = { opening: false, tabs: [], lease: { requested: false, requestId: null }, save() {} };
+  let session = null, watcher = null, folder;
+  const halted = async () => signal?.aborted ? 'CANCELLED_BY_OWNER' : await cancelled(directory, job) ? 'CANCELLED_BY_PANEL' : null;
+  try {
+    const files = await checkFiles(directory, request);
+    folder = privateFolder();
+    const childEnv = mock ? { ...env, H724_FAKE_ACCOUNT: request.account, H724_FAKE_PROFILE: request.profile, H724_FAKE_STATE: join(folder, 'fake.json') } : env;
+    options = { ...options, env: childEnv };
+    session = await openSession({ script, node, app, files, folder, env: childEnv });
+    const known = done => keepLedger(folder, { done, directory, job, profile: request.profile, pid: session.pid, lease, env: childEnv, ledger });
+    ledger.save = () => known(false);
+    known(false);
+    if (guard) {
+      watcher = spawn(process.execPath, [SELF, 'guard', folder], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+      watcher.on('error', () => {}); watcher.stdin.on('error', () => {}); watcher.unref();
+    }
+    await preview({ request, call: session.call, report, ledger, halted, time, approval(scope, ms) {
+      say(`\nJob ${job}\nInstagram account ${scope.account} in Chrome profile ${scope.profile}, preview only.`);
+      // A real-looking command for a fictional request would only confuse the owner.
+      say(mock ? 'Mock: the approval comes by itself.\n' : `Approve within ${Math.round(ms / 60_000)} minutes in another Terminal window, or press Ctrl+C here:\n\n  ${approvalCommand(scope)}\n`);
+      options.onApproval?.(scope);
+    } });
+  } catch (error) { reason = error.message === 'FILE_INVALID' ? 'FILE_INVALID' : codeOf(error); }
+
+  let cleanup = { tabs: 'NONE', lease: 'NOT_REQUESTED' };
+  if (session) {
+    // A status that cannot be written must never keep the cleanup from running.
+    await report.set({ state: 'CLEANING', until: null }).catch(() => {});
+    cleanup = await windDown({ session, profile: request.profile, ledger, leaseStatus: () => leaseStatus(lease, options.env) });
+  }
+  const done = await report.finish(settle(report.status, reason, cleanup)).catch(() => { say(`${job}: status.json could not be written.`); return report.status; });
+  if (session) keepLedger(folder, { done: true });
+  watcher?.stdin.end();
+  return done;
+}
+
+// Waits until the bridge is gone, however that happened. Normally there is nothing left to do.
+async function guardJob(folder) {
+  for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(name, () => {});
+  process.stdin.resume();
+  await new Promise(done => process.stdin.once('close', done));
+  const { done, directory, job, profile, pid, lease, env, ledger } = JSON.parse(readFileSync(join(folder, 'guard.json'), 'utf8'));
+  if (done) return;
+  const cleanup = await windDown({ session: attach(folder, pid), profile, ledger, leaseStatus: () => leaseStatus(lease, env) });
+  const status = await readStatus(directory, job);
+  if (status && status.state !== 'DONE') await statusWriter(directory, status).finish({ ...settle(status, 'BRIDGE_STOPPED', cleanup), outcome: 'REVIEW', reason: 'BRIDGE_STOPPED' });
+}
+
+// Jobs whose bridge and guard are both gone, for example after a restart of the Mac.
+async function recover({ directory, lease, env, mock }) {
+  for (const { job, status } of await abandonedJobs(directory)) {
+    const answer = mock ? { state: 'none' } : await leaseStatus(lease, env).catch(() => null);
+    const value = status ?? firstStatus(job, [], mock);
+    await statusWriter(directory, value).finish({ outcome: 'REVIEW', reason: 'BRIDGE_STOPPED', cleanup: {
+      tabs: value.cleanup.tabs === 'NONE' ? 'NONE' : 'UNVERIFIED', lease: value.cleanup.lease === 'NOT_REQUESTED' ? 'NOT_REQUESTED' : answer?.state === 'none' ? 'ENDED' : 'UNVERIFIED' } });
+    say(`${job}: BRIDGE_STOPPED, look at Chrome.`);
+  }
+}
+
+const result = status => say(status ? `${status.job}: ${status.outcome}${status.reason ? ' ' + status.reason : ''} (tabs ${status.cleanup.tabs}, permission ${status.cleanup.lease})` : 'This job was already taken.');
+
+export async function watch(options, signal) {
+  const { directory, mock = false } = options, broken = new Set();
+  let job = null;
+  const present = state => writeBridge(directory, { state, mock, job });
+  await present('READY');
+  const beat = setInterval(() => present(job ? 'BUSY' : 'READY').catch(() => {}), HEARTBEAT_MS);
+  try {
+    await recover(options);
+    while (!signal.aborted) {
+      [job = null] = (await waitingJobs(directory)).filter(name => !broken.has(name));
+      if (job) {
+        await present('BUSY');
+        await runJob(options, job, signal).then(result, error => { broken.add(job); say(`${job}: could not be taken (${error.code ?? error.message}).`); });
+        job = null; await present('READY');
+      } else await new Promise(done => setTimeout(done, 500));
+    }
+  } finally { clearInterval(beat); job = null; await new Promise(done => setTimeout(done, 50)); await present('STOPPED'); }
+}
+
+async function main(argv) {
+  const { values, positionals: [mode, job, ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
+    dir: { type: 'string', default: process.env.POSTIZ_HARNESS724_PREVIEW130_DIR }, app: { type: 'string', default: APP }, 'session-script': { type: 'string' },
+    look: { type: 'string' }, scenario: { type: 'string', default: 'ok' }, pace: { type: 'string', default: '300' }, list: { type: 'boolean' } } });
+  if (mode === 'guard') return guardJob(job);
+  if (mode === 'mock' && values.list) { const { SCENARIOS } = await import('./fake-instagram.mjs'); for (const [name, text] of Object.entries(SCENARIOS)) say(name.padEnd(18) + text); return; }
+  if (!['watch', 'run', 'mock'].includes(mode) || rest.length || (mode === 'run') !== Boolean(job) || (job && !JOB.test(job))) throw new Error('Usage: bridge.mjs watch | run <job> | mock, with --dir <folder>. See CONTRACT.md.');
+  await checkDirectory(values.dir).catch(error => { throw new Error(`--dir must be an existing private folder (0700) of this user: ${error.code ?? error.message}`); });
+  const seconds = Number(values.look ?? 20), pace = Number(values.pace);
+  if (!(seconds >= 0 && seconds <= 120) || !(pace >= 1 && pace <= 5000)) throw new Error('--look is 0 to 120 seconds, --pace 1 to 5000 ms.');
+
+  let options;
+  if (mode === 'mock') {
+    const { SCENARIOS } = await import('./fake-instagram.mjs');
+    if (!Object.hasOwn(SCENARIOS, values.scenario)) throw new Error('Unknown scenario. See mock --list.');
+    options = { directory: values.dir, mock: true, script: FAKE, app: '-', node: process.execPath, lease: [process.execPath, FAKE, 'upload-lease', 'status'], env: { H724_FAKE_SCENARIO: values.scenario },
+      time: { settle: pace, polls: 6, approval: pace * 4, tab: pace * 20, tabPoll: pace, look: values.look ? seconds * 1000 : pace * 8 } };
+    say(`Mock bridge (${values.scenario}). Nothing here reaches Harness, Chrome or Instagram.`);
+  } else {
+    const runtime = join(values.app, 'runtime', 'node'), node = existsSync(runtime) ? runtime : process.execPath;
+    let script;
+    try { script = checkScript(values['session-script'] ?? join(values.app, 'scripts', 'preview-session.mjs')); }
+    catch (error) { throw new Error(error.code === 'SESSION_SCRIPT_MISSING' ? 'preview-session.mjs was not found. The installed 1.3.0 app does not contain it: name the reviewed copy with --session-script.' : 'preview-session.mjs is not the reviewed 1.3.0 copy.'); }
+    options = { directory: values.dir, script, app: values.app, node, lease: [node, join(values.app, 'scripts', 'cli.mjs'), 'upload-lease', 'status'], time: { ...TIME, look: seconds * 1000 } };
+  }
+
+  process.stdout.on('error', () => {}); // A closed Terminal window must not stop the cleanup.
+  const stop = new AbortController();
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => { if (!stop.signal.aborted) say('Stopping: discarding the preview and ending the permission. Please wait.'); stop.abort(); });
+  if (mode === 'run') {
+    const status = await runJob(options, job, stop.signal);
+    result(status); process.exitCode = status?.outcome === 'PREVIEWED' ? 0 : 1;
+  } else {
+    say(`Waiting for previews in ${values.dir}. Stop with Ctrl+C.`);
+    await watch(options, stop.signal);
+  }
+}
+if (process.argv[1] && import.meta.main) await main(process.argv.slice(2)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 2; });

@@ -1,8 +1,9 @@
 'use client';
 
-import { FC, useCallback, useState } from 'react';
-import useSWR from 'swr';
+import { FC, useCallback, useEffect, useState } from 'react';
+import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
+import { useIntegrationList } from '@gitroom/frontend/components/launches/helpers/use.integration.list';
 
 type Target = {
   key: string; profile: string; platform: string; label: string; handle: string; target: string; last: string;
@@ -33,6 +34,17 @@ type Inventory = {
   drafts: { id: string; updatedAt: string; name: string; platform: string }[];
   associations: { draft: string; key: string; identity: string; problem: string | null; authorized: false }[];
 };
+type Channel = {
+  id: string; name: string; identifier: string; internalId: string; display: string | null;
+  disabled: boolean; inBetweenSteps: boolean; refreshNeeded: boolean;
+};
+type Media = { name: string; type: string; size: number; sha256: string; colors?: string[]; bytes: Blob };
+type ChannelRun = {
+  id: string; status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
+  reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string;
+};
+// What this browser tab started, so a reload finds the same run again.
+type Started = { id: string; title: string; types: string[] };
 
 const names: Record<string, string> = {
   facebook: 'Facebook Pages', youtube: 'YouTube channels', linkedin: 'LinkedIn Pages', instagram: 'Instagram accounts', tiktok: 'TikTok accounts',
@@ -199,8 +211,9 @@ const TargetRow: FC<{ target: Target; brands: Inventory['brands']; busy: boolean
   );
 };
 
-const hashed = async (file: File) => ({ name: file.name, type: file.type, size: file.size,
-  sha256: [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(byte => byte.toString(16).padStart(2, '0')).join('') });
+const digestOf = async (bytes: ArrayBuffer) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+  .map(byte => byte.toString(16).padStart(2, '0')).join('');
+const hashed = async (file: File) => ({ name: file.name, type: file.type, size: file.size, sha256: await digestOf(await file.arrayBuffer()) });
 
 const PreviewSection: FC<{ data: Inventory; busy: boolean; profiles: string[];
   preview: (entry: { platform: string; profile: string; handle: string }, file: File) => Promise<void> }> = ({ data, busy, profiles, preview }) => {
@@ -245,6 +258,296 @@ const PreviewSection: FC<{ data: Inventory; busy: boolean; profiles: string[];
       setRound(round + 1);
       void preview({ platform, profile, handle }, file!);
     }}>Open preview, do not share</button>
+  </>;
+};
+
+// The sites Browser Harness 1.3.0 can preview, with the Postiz channels that stand for an account there.
+const previewSites: Record<string, string[]> = { instagram: ['instagram', 'instagram-standalone'] };
+const maxBytes = 5 * 1024 * 1024;
+const stages: Record<ChannelRun['status'], string> = {
+  WAITING: 'Waiting. No file was given to the site yet. If Browser Harness asks for your approval on this Mac, compare the account and the files first.',
+  RUNNING: 'Working in Chrome…',
+  VERIFIED: 'The preview was seen in Chrome and discarded again. Nothing was shared.',
+  REFUSED: 'Refused. No file was given to the site.',
+  FAILED: 'The outcome is not proven. Look at Chrome before you do anything else.',
+};
+const runReasons: Record<string, string> = {
+  PREPARATION_OPEN: 'Another preview is still open. Wait until it has ended.',
+  MEDIA_INVALID: 'Choose one PNG image, one MP4 video, or one of each, 5 MB together.',
+  MEDIA_SIZE: 'A file did not arrive in full. Choose it again.',
+  MEDIA_CHECKSUM: 'A file changed on the way. Choose it again.',
+  UPLOAD_RUNNING: 'Another file is still being handed over. Try again shortly.',
+  CHANNEL_UNKNOWN: 'This Postiz channel is no longer active. Reload the page.',
+  CHANNEL_UNPROVEN: 'Postiz cannot prove that the channel is this account, so it cannot be previewed.',
+  TEST_COMPOSER: 'This preview uses the real site, so it is off while the test composer is set.',
+  BRIDGE_NOT_RUNNING: 'The preview bridge is not running on this Mac. Start it, then try again.',
+  BRIDGE_MODE: 'The running preview bridge is a test bridge and this panel is not in test mode, or the other way round. Start the matching one, then try again.',
+  MEDIA_LIMIT: 'Too many handed-over files were never used. Remove the old ones from “preview130” in the Harness hand-off folder on this Mac, then try again.',
+  REQUEST_EXPIRED: 'The request was not picked up in time. Start the preview bridge, then try again.',
+  HARNESS_UNAVAILABLE: 'Browser Harness did not answer.',
+  HARNESS_VERSION: 'The preview needs Browser Harness 1.3.0, with its Chrome extension reloaded.',
+  APPROVAL_NOT_GIVEN: 'The preview was not approved in time.',
+  APPROVAL_SCOPE: 'The permission did not match this account and these files.',
+  LEASE_BUSY: 'Another upload permission is still open in Browser Harness.',
+  VIDEO_NOT_SHOWN: 'The Instagram tab was not opened in time, so the video could not be checked.',
+  VIDEO_COLORS_UNKNOWN: 'It could not be proven that the video plays, because it has no two clearly different colours.',
+  ACCOUNT_NOT_VERIFIED: 'The page did not show the approved account.',
+  PLAYBACK_NOT_PROVEN: 'The video was added, but it could not be proven that it plays.',
+  DISCARD_UNVERIFIED: 'It is not certain that the composer was discarded. Discard it yourself and do not save a draft.',
+  TAB_LEFT_OPEN: 'A tab of this preview may still be open. Discard the post there and close the tab.',
+  LEASE_END_UNVERIFIED: 'The upload permission may still be open. Run “browser-assistants upload-lease revoke” on this Mac.',
+  CLEANUP_UNPROVEN: 'It is not certain that everything was closed again. Check Chrome.',
+  BRIDGE_STOPPED: 'The preview bridge stopped before the end. Check Chrome.',
+};
+const isOpen = (run?: ChannelRun) => run?.status === 'WAITING' || run?.status === 'RUNNING';
+const runId = /^[\w-]{1,100}$/;
+const runPath = (id: string) => '/harness724/preview130/' + id;
+const startedKey = 'harness724-preview130';
+
+function readRun(value: unknown, id?: string): ChannelRun {
+  const run = (value ?? {}) as ChannelRun;
+  if (typeof run.id !== 'string' || !runId.test(run.id) || (id && run.id !== id) || !Object.keys(stages).includes(run.status)) throw new Error('Preview status unavailable');
+  return run;
+}
+
+// Harness proves playback by colours it expects in the middle of the picture. They are read from the
+// person's own copy, measured as Harness does. Without two clearly different ones none are named.
+async function clipColors(clip: Blob): Promise<string[] | undefined> {
+  const video = document.createElement('video');
+  const address = URL.createObjectURL(clip);
+  const after = (name: string, start: () => void) => new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(reject, 3000);
+    for (const end of [name, 'error']) video.addEventListener(end, () => {
+      clearTimeout(timer);
+      if (end === name) resolve(); else reject();
+    }, { once: true });
+    start();
+  });
+  try {
+    video.muted = true;
+    video.preload = 'auto';
+    await after('loadeddata', () => { video.src = address; });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 8;
+    const pen = canvas.getContext('2d', { willReadFrequently: true })!;
+    const seen: number[][] = [];
+    // Harness watches for seven seconds, so only the beginning counts.
+    for (let step = 0; step < 10; step++) {
+      await after('seeked', () => { video.currentTime = Math.min(video.duration, 5) * (step + 0.5) / 10; });
+      pen.drawImage(video, 0, 0, 8, 8);
+      const { data } = pen.getImageData(2, 2, 4, 4);
+      seen.push([0, 1, 2].map(part => Math.round(data.reduce((sum, value, index) => index % 4 === part ? sum + value : sum, 0) / (data.length / 4))));
+    }
+    const pairs = seen.flatMap((a, index) => seen.slice(index + 1).map(b => ({ pair: [a, b], apart: Math.max(...a.map((value, part) => Math.abs(value - b[part]))) })));
+    const best = pairs.reduce((a, b) => b.apart > a.apart ? b : a);
+    return best.apart > 80 ? best.pair.map(color => '#' + color.map(value => value.toString(16).padStart(2, '0')).join('')) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    video.removeAttribute('src');
+    URL.revokeObjectURL(address);
+  }
+}
+
+// Reads the bytes once. The thumbnail, the digest and the transfer all use this copy.
+// Harness takes plain file names only, so any other name is replaced by a plain one.
+async function readMedia(file: File, others: Media[]): Promise<Media> {
+  if (others.reduce((sum, item) => sum + item.size, file.size) > maxBytes) throw new Error(file.name + ' was not added. All files together can have 5 MB.');
+  const bytes = await file.arrayBuffer().catch(() => { throw new Error(file.name + ' could not be read. Choose it again.'); });
+  const head = String.fromCharCode(...new Uint8Array(bytes.slice(0, 8)));
+  const [type, extension] = head === '\x89PNG\r\n\x1a\n' ? ['image/png', '.png'] : head.slice(4) === 'ftyp' ? ['video/mp4', '.mp4'] : [];
+  if (!type || (file.type && file.type !== type)) throw new Error(file.name + ' is not a PNG image or an MP4 video.');
+  if (others.some(item => item.type === type)) throw new Error(file.name + ' was not added. One preview takes one PNG image and one MP4 video.');
+  const base = file.name.replace(/\.[^.]*$/, '').replace(/ı/g, 'i').normalize('NFKD').replace(/\p{M}/gu, '')
+    .replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[_-]+|-+$/g, '').slice(0, 90) || 'media';
+  const copy = new Blob([bytes], { type });
+  return { name: base + extension, type, size: bytes.byteLength, sha256: await digestOf(bytes), bytes: copy,
+    colors: type === 'video/mp4' ? await clipColors(copy) : undefined };
+}
+
+const useChannelRun = (id?: string) => {
+  const request = useFetch();
+  const load = useCallback(async (path: string) => {
+    const response = await request(path);
+    if (!response.ok) throw new Error('Preview status unavailable');
+    return readRun(await response.json(), id);
+  }, [request, id]);
+  return useSWR(id ? runPath(id) : null, load, { revalidateOnFocus: false, dedupingInterval: 500, errorRetryInterval: 2000,
+    refreshInterval: run => isOpen(run) ? 1000 : 0 });
+};
+
+const LocalPreview: FC<{ item: Media }> = ({ item }) => {
+  const [url, setUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const address = URL.createObjectURL(item.bytes);
+    setUrl(address);
+    return () => URL.revokeObjectURL(address);
+  }, [item]);
+  if (failed) return <span>This browser cannot show the file. Check it before you continue.</span>;
+  if (!url) return null;
+  return item.type === 'video/mp4'
+    ? <video aria-label={'Your file ' + item.name} src={url} controls muted playsInline preload="metadata" className="max-h-48 max-w-full self-start" onError={() => setFailed(true)} />
+    : <img alt={'Your file ' + item.name} src={url} className="max-h-48 max-w-full self-start" onError={() => setFailed(true)} />;
+};
+
+const ChannelRunStatus: FC<{ started: Started; dismiss: () => void }> = ({ started, dismiss }) => {
+  const { data: run, error } = useChannelRun(started.id);
+  const checks = ([['Image', 'image/png', run?.imageVerified], ['Video', 'video/mp4', run?.videoVerified]] as const)
+    .filter(([, type, verified]) => started.types.includes(type) || verified !== undefined);
+  // The word alone is not enough. Every kind that was sent needs its own proof.
+  const proven = checks.length > 0 && checks.every(([, , verified]) => verified === true);
+  const reason = run?.reason && /^[A-Z0-9_]{1,60}$/.test(run.reason) ? run.reason : '';
+  return <div role="status" className="flex flex-col gap-1 rounded border p-3">
+    <span className="break-all">{started.title}</span>
+    {run && <span>{run.status === 'VERIFIED' && !proven ? 'Not every preview was confirmed. Look at Chrome before you do anything else.' : stages[run.status]}</span>}
+    {run && !isOpen(run) && run.status !== 'REFUSED' && checks.map(([label, type, verified]) =>
+      <span key={type}>{label} preview: {verified === true ? 'confirmed' : 'not confirmed'}</span>)}
+    {reason && <span>{runReasons[reason] ?? outcomes[reason] ?? 'Reason: ' + reason}</span>}
+    {typeof run?.notice === 'string' && run.notice && <span className="break-all">{run.notice.slice(0, 300)}</span>}
+    {error ? <span>The status could not be read. The preview may still be running. Nothing is repeated.</span> : !run && <span>Reading the status…</span>}
+    {(error || (run && !isOpen(run))) && <button className={button + ' self-start'} onClick={dismiss}>Close this result</button>}
+  </div>;
+};
+
+// One explicit preview for a Postiz channel. There is no way from here to a draft, a schedule or a post.
+const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: string[];
+  act: (label: string, operation: () => Promise<void>) => Promise<void> }> = ({ data, busy, profiles, act }) => {
+  const request = useFetch();
+  const { mutate } = useSWRConfig();
+  const { data: list } = useIntegrationList();
+  const [channelId, setChannelId] = useState('');
+  const [profile, setProfile] = useState('');
+  const [key, setKey] = useState('');
+  const [media, setMedia] = useState<Media[]>([]);
+  const [checkedFor, setCheckedFor] = useState('');
+  const [problem, setProblem] = useState('');
+  const [started, setStarted] = useState<Started>();
+  const { data: run } = useChannelRun(started?.id);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(startedKey) ?? 'null') as Started | null;
+      if (saved && runId.test(saved.id) && typeof saved.title === 'string' && Array.isArray(saved.types)) setStarted(saved);
+    } catch { /* Nothing usable was saved. */ }
+  }, []);
+
+  const platformOf = (item: Channel) => data.platforms.find(platform => previewSites[platform]?.includes(item.identifier));
+  const channels = ((list ?? []) as Channel[]).filter(item => !item.disabled && !item.inBetweenSteps && !item.refreshNeeded && platformOf(item));
+  const channel = channels.find(item => item.id === channelId);
+  const platform = channel && platformOf(channel);
+  const targets = data.targets.filter(item => item.platform === platform && item.profile === profile && item.state === 'SEEN');
+  const target = targets.find(item => item.key === key);
+  const handle = (value?: string | null) => (value ?? '').replace(/^@/, '').toLowerCase();
+  const identity = !channel || !target ? '' : target.target === 'id:' + channel.internalId ? 'ID_MATCH'
+    : handle(target.handle) && handle(target.handle) === handle(channel.display) ? 'HANDLE_MATCH' : 'UNPROVEN';
+  // The tick covers exactly this channel, this read of this target and these files.
+  const stamp = channel && target && identity !== 'UNPROVEN' && media.length ? JSON.stringify([channel.id, target.key, target.last, media.map(item => [item.name, item.sha256])]) : '';
+  const checked = Boolean(stamp) && checkedFor === stamp;
+  // Going back to the earlier choice needs a new tick.
+  if (checkedFor && !checked) setCheckedFor('');
+  // An unreadable status still counts as running until the person closes it.
+  const waiting = Boolean(started) && (!run || isOpen(run));
+
+  const attempt = (label: string, operation: () => Promise<void>) => act(label, async () => {
+    setProblem('');
+    await operation().catch(failure => setProblem(failure instanceof Error ? failure.message : 'The request could not be completed.'));
+  });
+  const add = (files: File[]) => attempt('Reading the files…', async () => {
+    const next = [...media];
+    try {
+      for (const file of files) next.push(await readMedia(file, next));
+    } finally {
+      setMedia(next);
+    }
+  });
+  const refusal = async (response: Response, fallback: string) => {
+    const { message } = await response.json().catch(() => ({ message: '' }));
+    return new Error((typeof message === 'string' && (runReasons[message] ?? errors[message])) || fallback);
+  };
+  const show = (integrationId: string, chosen: Target) => attempt('Handing the files to Browser Harness…', async () => {
+    setCheckedFor('');
+    for (const { bytes, name, type, size, sha256 } of media) {
+      const response = await request(runPath('media') + '?' + new URLSearchParams({ name, type, size: String(size), sha256 }), {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes,
+      }).catch(() => { throw new Error('The transfer of ' + name + ' was interrupted. No preview was started.'); });
+      // A server without this route compares the digests with the copies the owner staged.
+      if (response.status === 404) break;
+      if (!response.ok) throw await refusal(response, name + ' was not accepted. No preview was started.');
+    }
+    const lost = 'The answer was lost or unclear. A preview may have started. Check Chrome before you try again. Nothing is repeated.';
+    const response = await request('/harness724/preview130', { method: 'POST', body: JSON.stringify({ integrationId, profile: chosen.profile, target: chosen.target,
+      files: media.map(({ name, type, size, sha256, colors }) => ({ name, type, size, sha256, colors })) }) }).catch(() => { throw new Error(lost); });
+    if (response.status >= 500) throw new Error(lost);
+    if (!response.ok) throw await refusal(response, response.status === 404 ? 'This preview is not available on this server.' : 'The preview was not accepted. No file was given to the site.');
+    let answer: ChannelRun;
+    try {
+      answer = readRun(await response.json());
+    } catch {
+      throw new Error(lost);
+    }
+    const entry = { id: answer.id, title: [names[chosen.platform], chosen.label, chosen.target, chosen.profile, media.map(item => item.name).join(', ')].join(' · '),
+      types: media.map(item => item.type) };
+    await mutate(runPath(answer.id), answer, { revalidate: false });
+    sessionStorage.setItem(startedKey, JSON.stringify(entry));
+    setStarted(entry);
+  });
+
+  return <>
+    <h3 className="font-semibold">Preview a post for a Postiz channel</h3>
+    <p>Shows one image, one video or both in the composer of the real site in your Chrome, checks the preview and discards it. Only Instagram is supported, and you approve each
+      preview on this Mac. It never continues, shares, schedules, saves a draft or switches accounts. The site can read the files as soon as they are added.</p>
+    <label className="flex flex-col gap-1">Postiz channel
+      <select className={field} value={channel ? channelId : ''} disabled={busy} onChange={event => {
+        setChannelId(event.target.value);
+        setKey('');
+      }}>
+        <option value="">{channels.length ? 'Select a channel' : 'No active channel for these sites'}</option>
+        {channels.map(item => <option key={item.id} value={item.id}>{names[platformOf(item)!]} · {item.name}{item.display && ' · ' + item.display}</option>)}
+      </select>
+    </label>
+    <label className="flex flex-col gap-1">Chrome profile for this channel
+      <select className={field} value={profile} disabled={busy} onChange={event => {
+        setProfile(event.target.value);
+        setKey('');
+      }}>
+        <option value="">Select a profile</option>
+        {profiles.map(item => <option key={item}>{item}</option>)}
+      </select>
+    </label>
+    {channel && profile && <label className="flex flex-col gap-1">Account in this profile
+      <select className={field} value={target ? key : ''} disabled={busy} onChange={event => setKey(event.target.value)}>
+        <option value="">{targets.length ? 'Select an account' : 'No current account was read. Refresh ' + names[platform!] + ' in this profile first'}</option>
+        {targets.map(item => <option key={item.key} value={item.key}>{item.label} · {item.target}</option>)}
+      </select>
+    </label>}
+    {target && <span className="break-all">Selected: <strong>{target.label}</strong> · {target.target} on {names[target.platform]} in profile {target.profile}. {identity === 'UNPROVEN' ? runReasons.CHANNEL_UNPROVEN : identities[identity]}</span>}
+    <label className="flex flex-col gap-1">One PNG image, one MP4 video or both for this channel, 5 MB together
+      <input type="file" multiple accept="image/png,video/mp4" disabled={busy || media.length > 1} onChange={event => {
+        const files = Array.from(event.target.files ?? []);
+        // Emptied, so the same file can be chosen again after it was removed.
+        event.target.value = '';
+        void add(files);
+      }} />
+    </label>
+    {media.length > 0 && <ol className="flex flex-col gap-2">
+      {media.map((item, index) => <li key={item.name} className="flex flex-col gap-1 rounded border p-3">
+        <LocalPreview item={item} />
+        <span className="break-all">{index + 1}. {item.name} · {item.size} bytes</span>
+        {item.type === 'video/mp4' && !item.colors && <em>No two clearly different colours were found, so Browser Harness will not be able to prove that this video plays.</em>}
+        <button className={button + ' self-start'} aria-label={'Remove ' + item.name} disabled={busy} onClick={() => setMedia(media.filter(other => other !== item))}>Remove</button>
+      </li>)}
+    </ol>}
+    <label className="flex gap-2">
+      <input type="checkbox" checked={checked} disabled={busy || !stamp} onChange={event => setCheckedFor(event.target.checked ? stamp : '')} />
+      I compared the channel, the account and these files
+    </label>
+    {problem && <p role="alert">{problem}</p>}
+    <button className={button + ' self-start'} disabled={busy || !checked || waiting} onClick={() => void show(channel!.id, target!)}>Show preview only</button>
+    {started && <ChannelRunStatus started={started} dismiss={() => {
+      sessionStorage.removeItem(startedKey);
+      setStarted(undefined);
+    }} />}
   </>;
 };
 
@@ -428,6 +731,7 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
       </div>)}
 
       {data.enterable.length > 0 && <PreviewSection data={data} busy={busy} profiles={profiles} preview={preview} />}
+      {data.composer && <ChannelPreviewSection data={data} busy={busy} profiles={profiles} act={act} />}
       {data.composer && <ComposerSection data={data} busy={busy} prepare={prepare} clear={clear} />}
 
       <h3 className="font-semibold">Intended target of a draft</h3>

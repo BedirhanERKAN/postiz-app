@@ -54,7 +54,7 @@ export function match(target: { label: string; handle: string }, name: string) {
 }
 
 // Whether the Postiz channel is provably the same account. Names never count.
-function identity(target: Found & { platform: string }, channel: DraftChannel) {
+function identity(target: Found & { platform: string }, channel: Pick<DraftChannel, 'internalId' | 'handle'>) {
   const id = /^id:(.+)$/.exec(target.target)?.[1];
   const shape = (value: string) => /^\d+$/.test(value) ? 'number' : /^UC[\w-]{22}$/.test(value) ? 'channel' : '';
   if (id && id === channel.internalId) return 'ID_MATCH';
@@ -245,6 +245,19 @@ export function inventory(file: string, now = () => Date.now()) {
           operator = excluded.operator, decided = excluded.decided
       `).run(org, draft.id, key, target.brand, draft.revision, operator, time());
     }),
+    // The account of a Postiz channel for a preview: read recently in this profile, and provably the same one.
+    channelTarget(org: string, profile: string, id: string, channel: Pick<DraftChannel, 'provider' | 'internalId' | 'handle'>) {
+      const rows = read(org).rows.filter(row => row.profile === profile && row.target === id);
+      if (!rows.length) throw new Error('TARGET_UNKNOWN');
+      const own = rows.filter(row => socialSites.get(row.platform)?.providers.includes(channel.provider));
+      if (!own.length) throw new Error('PLATFORM_MISMATCH');
+      const target = own.find(row => row.state === 'SEEN' && now() - Date.parse(row.last) <= freshMs);
+      if (!target) throw new Error('TARGET_STALE');
+      const proof = identity(target, channel);
+      if (proof === 'MISMATCH') throw new Error('CHANNEL_MISMATCH');
+      if (proof === 'UNPROVEN') throw new Error('CHANNEL_UNPROVEN');
+      return target;
+    },
     // The person names the exact id they compared. A preparation is stored before the browser is
     // used, and one whose outcome is open blocks the same account in every profile until the person has reviewed it.
     reserve: (org: string, key: string, id: string, files: Choice[], operator: string) => atomic(() => {

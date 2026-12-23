@@ -33,6 +33,12 @@ export const fixtures = new Map([
   }],
 ]);
 
+// Clips whose colours are known, by SHA-256. Harness proves that a video plays only by colours it was told to expect.
+export const clipColors = new Map([
+  // The green and blue test clip of Browser Assistants 1.3.0.
+  ['520a15295fb96c9af4d088e90c6efa1fab336017f5abd8ea317609c0ced9ecb2', ['#209f40', '#2040c0']],
+]);
+
 // Fictional brands. The same ones appear under different spellings on purpose.
 const brands = ['Örnek Kahve', 'Kurgu Çiçekçilik', 'Işıltı Örnek Optik', 'Hayali Fırın', 'Deneme Şubesi 1', 'Deneme Şubesi 2',
   'Düş Kitabevi', 'Masal Oyuncak', 'Sahte Güneş Turizm'];
