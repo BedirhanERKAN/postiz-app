@@ -17,13 +17,13 @@ type Choice = { on?: boolean; channel?: string; text?: string; media?: string };
 const names: Record<string, string> = { instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', x: 'X', youtube: 'YouTube', tiktok: 'TikTok' };
 const kinds: Record<string, string> = { 'image/png': 'Görsel', 'video/mp4': 'Video' };
 const states: Record<string, string> = {
-  WAITING: 'Zamanını bekliyor', CLAIMED: 'Hazırlanıyor', CHECKING: 'Tarayıcıda açılıyor',
+  WAITING: 'Zamanını bekliyor', CLAIMED: 'Hazırlanıyor', CHECKING: 'Mac onayı bekleniyor veya tarayıcıda açılıyor',
   FINAL_SHOWN: 'Son ekran görüldü ve kapatıldı. Yayınlanmadı.', REFUSED: 'Durduruldu. Siteye içerik verilmedi.', REVIEW: 'Sonuç kanıtlanamadı. Chrome’a bakın. Otomatik tekrar yok.',
   ADAPTER_REQUIRED: 'Bu platformun tarayıcı adaptörü henüz yok.', EXPIRED: 'Zamanı geçti ve başlatılmadı. Yeniden onaylayın.', CANCELLED: 'İptal edildi.',
 };
 const reasons: Record<string, string> = {
   BRIDGE_NOT_RUNNING: 'Mac bağlı değil veya köprü çalışmıyor.', PREPARATION_OPEN: 'Başka bir önizleme açık.', BRIDGE_MODE: 'Mac tarafındaki köprü bu sunucunun kipinde değil.',
-  FINAL_NOT_PERMITTED: 'Mevcut Browser Assistants izni yalnız medya önizlemesini kapsıyor. Metin yazma ve ilerleme kapalı.', PUBLISH_LOCKED: 'Yayın kilidi bir düğmeyi durdurdu.',
+  FINAL_NOT_PERMITTED: 'Mac köprüsü son ekran pilotu kipinde başlatılmadı.', APPROVAL_NOT_GIVEN: 'Pilot Mac üzerinde zamanında onaylanmadı.', APPROVAL_SCOPE: 'Onay bu hesap, dosya ve metinle eşleşmedi.', APPROVAL_EXPIRED: 'Pilot süresi doldu.', APPROVAL_REVOKED: 'Pilot izni Mac üzerinde geri alındı.', UPLOAD_NOT_PERMITTED: 'Browser Assistants bu dosya için izin görmüyor.', LEASE_END_UNVERIFIED: 'Pilot izninin kapandığı kanıtlanamadı. Mac üzerinde pilot-owner restore çalıştırın.', PUBLISH_LOCKED: 'Yayın kilidi bir düğmeyi durdurdu.',
   IDENTITY_MISMATCH: 'Tarayıcıda başka bir hesap açık.', LOGIN_REQUIRED: 'Tarayıcıda oturum açık değil.', FINAL_UNVERIFIED: 'Son ekran veya metin kanıtlanamadı.', INTERRUPTED: 'Başlatma yarıda kesildi.',
   LINK_LOST: 'Mac bağlantısı koptu.', TARGET_NOT_ALLOWED: 'Mac bu hedefe izin vermiyor.', TARGET_UNCONFIRMED: 'Kanal, profil ve hesap izinli listede eşleşmiyor.', CHANNEL_UNKNOWN: 'Postiz kanalı artık etkin değil.',
   TEXT_TOO_LONG: 'Metin veya başlık sınırı aşıyor.', TITLE_REQUIRED: 'Başlık gerekli.', AUDIENCE_REQUIRED: 'Videonun çocuklara özel olup olmadığını belirtin.', MEDIA_REQUIRED: 'Medya veya metin eksik.', MEDIA_UNSUPPORTED: 'Bu platform seçilen dosyayı almıyor.',

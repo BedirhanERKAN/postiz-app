@@ -165,7 +165,7 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
   if (cleanup.lease !== 'ENDED' && !(last && cleanup.lease === 'NOT_REQUESTED')) problems.push('LEASE_END_UNVERIFIED');
   // A permission that may still be open matters whatever else happened.
   if (!['NOT_REQUESTED', 'ENDED'].includes(cleanup.lease)) {
-    proof.notice = 'The upload permission may still be open. Run “browser-assistants upload-lease revoke” on this Mac.';
+    proof.notice = last ? 'The pilot permission may still be open. Run “pilot-owner.mjs restore” on this Mac.' : 'The upload permission may still be open. Run “browser-assistants upload-lease revoke” on this Mac.';
   }
   if (status.outcome === 'PREVIEWED') return problems.length ? { ...proof, reason: problems[0] } : { ...proof, status: 'VERIFIED' };
   const code = typeof status.reason === 'string' && /^[A-Z][A-Z0-9_]{2,60}$/.test(status.reason) ? status.reason : 'STATUS_INVALID';

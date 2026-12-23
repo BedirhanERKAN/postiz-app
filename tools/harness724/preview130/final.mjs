@@ -21,7 +21,7 @@ const bare = value => String(value ?? '').normalize('NFC').replace(/\s+/g, '');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 // The only way from an adapter to the browser. It has no key press, script, coordinate or other site.
-export function lockedDriver({ request, adapter, call, report, ledger, halted, time }) {
+export function lockedDriver({ request, adapter, call, report, ledger, halted, time, tools }) {
   const proven = new Set();
   let refused = null;
   const { profile, files } = request, final = report.status.final, views = new Map();
@@ -92,7 +92,8 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
   return {
     // Each team names its waits in its own way.
     time: { ...time, media: time.polls * 8, mediaPolls: time.polls * 8 }, halted, wait: () => sleep(time.settle),
-    tools: [...READ, ...Object.keys(steps)],
+    // The real list of the session, where there is one: without the owner's rule it has no upload.
+    tools: [...READ, ...Object.keys(steps)].filter(name => !tools || tools.includes(name)),
     refused: () => refused, proven: value => proven.has(bare(value)),
     async call(tool, args = {}) {
       const code = await halted();
@@ -109,9 +110,9 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
   };
 }
 
-export async function finalScreen({ request, adapter, call, report, ledger, halted, time }) {
+export async function finalScreen({ request, adapter, call, report, ledger, halted, time, tools }) {
   const { profile, files, text, title } = request, { final } = report.status;
-  const driver = lockedDriver({ request, adapter, call, report, ledger, halted, time });
+  const driver = lockedDriver({ request, adapter, call, report, ledger, halted, time, tools });
   await report.set({ state: 'CHECKING_ACCOUNT', until: null });
   const result = await adapter.prepare(driver, adapter.input(request));
   // An adapter's word opens nothing. What counts is what went through the driver and what the page shows now.

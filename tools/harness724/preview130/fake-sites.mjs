@@ -18,7 +18,7 @@ export function fakeSite({ scenario = 'ok', request, log = () => {}, die = () =>
   }[platform]();
   const tabs = site.tabs ?? site.site.tabs, pressed = site.pressed ?? site.site.log;
   const status = () => ({ state: 'none', last: null });
-  return { status, revoke() {}, async call(tool, args) {
+  return { tabs, pressed, status, revoke() {}, async call(tool, args) {
     log({ tool, tabId: args.tabId, files: args.files, value: args.value });
     if (tool === 'upload_lease') return status();
     if (tool === 'list_tabs') return { tabs: [...tabs.keys()].map(tabId => ({ tabId, profile })) };
