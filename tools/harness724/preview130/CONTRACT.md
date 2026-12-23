@@ -215,8 +215,8 @@ private copy. jsdom stands in for Chrome, playback is simulated and the test use
 ## Version 2: the last screen before publishing
 
 Shows one filled-in post on the last screen of Instagram, Facebook, LinkedIn, X, YouTube or TikTok and closes it again. **Offline only so far:** outside
-`mock` the bridge refuses every such job with `FINAL_NOT_PERMITTED` before a session is started, because the reviewed 1.3.0 preview session may neither type nor press
-Next, and gives leases for Instagram alone. Nothing here widens that permission. Version 1 is unchanged.
+`mock` the bridge refuses every such job with `FINAL_NOT_PERMITTED` before a session is started, unless it runs with `--pilot`. Then each job needs the owner's own
+approval, see [../pilot/README.md](../pilot/README.md). Version 1 is unchanged.
 
 `request.json` has `version: 2`, one of the six platforms, at most one file and four more required fields: `text`, `title` (YouTube, else `""`), `label` (the
 channel's name in Postiz) and `kids` (YouTube's declaration, else `null`). `status.json` gets `final`: `text` (`NO`, `YES`, `UNCERTAIN`), `screen` (`NOT_SEEN`,
@@ -225,7 +225,7 @@ channel's name in Postiz) and `kids` (YouTube's declaration, else `null`). `stat
 - `adapters.mjs` maps each platform to the `prepare(driver, input)` of a team in `../platforms/`. A platform without one ends as `ADAPTER_REQUIRED`.
 - `final.mjs` is the driver and holds the **publish lock**. It refuses names that publish, schedule or save (`PUBLISH_LOCKED`), presses only what it saw in the last
   snapshot of the job's own tab, opens only the adapter's sites, writes only the text of the request and gives each file once. Keys, scripts and coordinates do not exist there.
-  One refused press ends the job, whatever the adapter reports. The lock reads accessible names in Turkish and English, so another language needs its own words first.
+  It also wants to see the approved account on a page itself before it gives file or text (`ACCOUNT_LOCKED`). One refused press ends the job, whatever the adapter reports. The lock reads accessible names in Turkish and English, so another language needs its own words first.
 - An adapter's `READY` is not enough: the driver looks for the publishing button and the text itself.
 - `mock` runs the real adapters against the fictional sites of the teams. That proves the way there, not the real sites.
 

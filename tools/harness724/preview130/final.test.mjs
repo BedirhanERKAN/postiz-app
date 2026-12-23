@@ -92,12 +92,12 @@ test('a platform without an adapter, and an adapter that only claims success', a
 });
 
 // ---- The lock alone, against an adapter that wants to publish ----
-function driver(elements, { url = 'https://x.com/', given = false } = {}) {
+function driver(elements, { url = 'https://x.com/', given = false, owns = () => true } = {}) {
   const calls = [], request = { profile: 'Test', text: 'Merhaba', title: '', files: [{ name: 'a.png', type: 'image/png' }] };
   const status = firstStatus(randomUUID(), request.files, true, true);
   if (given) status.files[0].attached = 'YES';
   const report = { status, set: async change => Object.assign(status, change), file: async (index, change) => Object.assign(status.files[index], change) };
-  const lock = lockedDriver({ request, adapter: { origins: ['https://x.com'] }, report, ledger: { tabs: [1], save() {} }, halted: async () => null, time: { settle: 1, polls: 2 },
+  const lock = lockedDriver({ request, adapter: { origins: ['https://x.com'], owns }, report, ledger: { tabs: [1], save() {} }, halted: async () => null, time: { settle: 1, polls: 2 },
     call: async (tool, args) => { calls.push(tool); return tool === 'snapshot' ? { url, snapshotId: 's', elements } : tool === 'new_tab' ? { tabId: 2, owned: true, profile: 'Test' } : {}; } });
   return { lock, calls, status, async press(ref, more) { await lock.call('snapshot', { tabId: 1 }); return lock.call('click', { profile: 'Test', tabId: 1, snapshotId: 's', ref, ...more }); } };
 }
@@ -134,6 +134,21 @@ test('the lock has no way around a name', async () => {
   await assert.rejects(other.press('e1'), refused('STALE_REFERENCE'), 'nothing on another site can be pressed');
   const fill = driver(button); await fill.lock.call('snapshot', { tabId: 1 });
   await assert.rejects(fill.lock.call('fill', { tabId: 1, snapshotId: 's', ref: 'e4', value: 'başka metin' }), refused('PUBLISH_LOCKED'));
+});
+
+test('the lock itself wants to see the approved account before anything is given, and never another one', async () => {
+  const page = [{ ref: 'e1', role: 'textbox', name: 'Metin' }, { ref: 'e2', role: 'textbox', name: '', uploadTarget: true }];
+  for (const owns of [() => null, () => false]) {
+    for (const [tool, args] of [['fill', { ref: 'e1', value: 'Merhaba' }], ['upload_file', { ref: 'e2', files: ['a.png'] }]]) {
+      const { lock, calls } = driver(page, { owns }); await lock.call('snapshot', { tabId: 1 });
+      await assert.rejects(lock.call(tool, { tabId: 1, snapshotId: 's', ...args }), refused('ACCOUNT_LOCKED'));
+      assert.deepEqual([calls, lock.refused()], [['snapshot'], 'ACCOUNT_LOCKED']);
+    }
+    await assert.rejects(driver(page, { owns }).lock.call('new_tab', { url: 'https://x.com/intent/post?text=Merhaba' }), refused('ACCOUNT_LOCKED'));
+  }
+  const answers = [true, false, true], { lock } = driver(page, { owns: () => answers.shift() });
+  for (let i = 0; i < 3; i++) await lock.call('snapshot', { tabId: 1 });
+  await assert.rejects(lock.call('fill', { tabId: 1, snapshotId: 's', ref: 'e1', value: 'Merhaba' }), refused('ACCOUNT_LOCKED'));
 });
 
 test('a request of version 2 is checked field by field, and version 1 stays as it was', () => {

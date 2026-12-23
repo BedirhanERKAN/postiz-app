@@ -23,9 +23,9 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 // The only way from an adapter to the browser. It has no key press, script, coordinate or other site.
 export function lockedDriver({ request, adapter, call, report, ledger, halted, time, tools }) {
   const proven = new Set();
-  let refused = null;
+  let refused = null, owner = null;
   const { profile, files } = request, final = report.status.final, views = new Map();
-  const deny = code => { if (code === 'PUBLISH_LOCKED') refused = code; throw Object.assign(new Error(code), { code }); };
+  const deny = code => { if (['PUBLISH_LOCKED', 'ACCOUNT_LOCKED'].includes(code)) refused = code; throw Object.assign(new Error(code), { code }); };
   const home = url => { if (!URL.canParse(url) || !adapter.origins.includes(new URL(url).origin)) deny('DOMAIN_DENIED'); };
   const filled = () => final.text !== 'NO' || files.some((_, index) => report.status.files[index].attached !== 'NO');
   const element = args => {
@@ -33,12 +33,15 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
     if (!view || view.snapshotId !== args.snapshotId) deny('STALE_SNAPSHOT');
     return view.elements.find(item => item.ref === args.ref) ?? deny('STALE_REFERENCE');
   };
+  // Nothing of the post is given before a page has named the approved account, and nothing ever again after another one was seen.
+  const mine = () => { if (owner !== true) deny('ACCOUNT_LOCKED'); };
   const steps = {
     async new_tab({ url }) {
       home(url);
       // A share address of the site itself can carry the text. Then the page has it as soon as it opens.
       const carried = [...new URL(url).searchParams].filter(([name]) => name === 'text').map(([, value]) => value);
       if (carried.some(value => value !== request.text)) deny('PUBLISH_LOCKED');
+      if (carried.length) mine();
       if (carried.length) await report.set({ state: 'WRITING', final: Object.assign(final, { text: 'UNCERTAIN' }) });
       ledger.opening = true; await ledger.save(); // A tab may exist even if no answer comes.
       const tab = await call('new_tab', { profile, url, active: false });
@@ -68,6 +71,7 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
     async fill(args) {
       const item = element(args);
       if (!(item.role === 'textbox' || item.editable === true) || item.uploadTarget || !args.value || ![request.text, request.title].includes(args.value)) deny('PUBLISH_LOCKED');
+      mine();
       Object.assign(final, { text: 'UNCERTAIN' });
       await report.set({ state: 'WRITING', final });
       return call('fill', args);
@@ -76,6 +80,7 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
       const item = element(args), index = files.findIndex(file => file.name === args.files?.[0]);
       if (args.files?.length !== 1 || index < 0 || item.uploadTarget !== true) deny('UPLOAD_TARGET_REJECTED');
       if (report.status.files[index].attached !== 'NO') deny('LEASE_USED'); // Given once, whatever came of it.
+      mine();
       await report.set({ state: 'ATTACHING', file: index });
       await report.file(index, { attached: 'UNCERTAIN' });
       if (adapter.autosaves) await report.set({ final: Object.assign(final, { draft: 'POSSIBLE' }) });
@@ -104,7 +109,7 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
       if (!READ.includes(tool)) deny('TOOL_NOT_ALLOWED');
       const reply = await call(tool, args);
       // Another site, for example a sign-in, can be read by the adapter but offers nothing to press.
-      if (tool === 'snapshot') { const own = URL.canParse(reply.url) && adapter.origins.includes(new URL(reply.url).origin); views.set(args.tabId, { snapshotId: reply.snapshotId, elements: own && Array.isArray(reply.elements) ? reply.elements : [] }); }
+      if (tool === 'snapshot') { const own = URL.canParse(reply.url) && adapter.origins.includes(new URL(reply.url).origin); if (own && owner !== false) owner = adapter.owns({ url: new URL(reply.url), items: reply.elements ?? [] }, request) ?? owner; views.set(args.tabId, { snapshotId: reply.snapshotId, elements: own && Array.isArray(reply.elements) ? reply.elements : [] }); }
       return reply;
     },
   };
@@ -117,7 +122,9 @@ export async function finalScreen({ request, adapter, call, report, ledger, halt
   const result = await adapter.prepare(driver, adapter.input(request));
   // An adapter's word opens nothing. What counts is what went through the driver and what the page shows now.
   if (driver.refused()) stop(driver.refused());
-  if (!['READY', 'PREPARED'].includes(result?.outcome ?? result?.status)) stop(CODE.test(result?.reason ?? '') ? result.reason : 'FINAL_UNVERIFIED');
+  const ready = ['READY', 'PREPARED'].includes(result?.outcome ?? result?.status), code = ready ? null : await halted();
+  if (code) stop(code); // Each adapter has its own word for being stopped.
+  if (!ready) stop(CODE.test(result?.reason ?? '') ? result.reason : 'FINAL_UNVERIFIED');
   const [tabId] = ledger.tabs;
   if (ledger.tabs.length !== 1 || report.status.files.some(file => file.attached !== 'YES')) stop('FINAL_UNVERIFIED');
   let shown = false;

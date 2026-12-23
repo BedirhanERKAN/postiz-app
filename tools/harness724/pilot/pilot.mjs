@@ -34,7 +34,7 @@ export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS 
   checkScope(scope); // The owner's side checks the same again and would refuse it.
   const path = join(own, 'request.json'), digest = scopeDigest(scope);
   writeFileSync(path, JSON.stringify({ scope, data: file ? bytes.toString('base64') : null }), { mode: 0o600, flag: 'wx' });
-  let until = 0, asked = false;
+  let until = 0, asked = false, left = 0, since = 0;
   const ended = () => answer(root, scope.requestId + '.ended.json', approverUid);
   return {
     folder: own, path, code: digest.slice(0, 8), askMs, requestId: scope.requestId,
@@ -47,14 +47,14 @@ export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS 
           asked = true;
           const { version, requestId, scopeSha256, approvedAt, expiresAt } = found;
           if (found.unsafe || version !== 1 || requestId !== scope.requestId || scopeSha256 !== digest || !(expiresAt > Date.now()) || !(expiresAt - approvedAt <= MINUTES * 60_000) || !(expiresAt <= Date.now() + MINUTES * 60_000)) stop('APPROVAL_SCOPE');
-          until = expiresAt;
+          [until, left, since] = [expiresAt, expiresAt - Date.now(), performance.now()];
           return until;
         }
         if (Date.now() > end) stop('APPROVAL_NOT_GIVEN');
       }
     },
     // Asked before every single call.
-    halted: () => !until || Date.now() >= until ? 'APPROVAL_EXPIRED' : ended() ? 'APPROVAL_REVOKED' : null,
+    halted: () => !until || Date.now() >= until || performance.now() - since >= left ? 'APPROVAL_EXPIRED' : ended() ? 'APPROVAL_REVOKED' : null,
     used: () => mark(own, 'used'),
     end: () => endPilot({ root, approverUid }, own, scope.requestId, asked),
   };

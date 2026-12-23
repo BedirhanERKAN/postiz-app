@@ -73,6 +73,8 @@ async function setup(t, platform, { scenario = 'ok', more, owner = {}, hook } = 
         if (method === 'snapshot') result.elements = result.elements.map(item => ({ sensitive: false, ...item, ...(item.uploadTarget ? { tag: 'input', type: 'file' } : {}) }));
         if (method === 'close_tab' && result.closed) owners.delete(params.tabId);
       }
+      // Like the shipped extension: an action carries the tab's state, an observation the page's address.
+      if (['verify', 'scroll', 'click', 'fill', 'set_checked', 'upload_file'].includes(method)) { const now = state(params.tabId); result = { ...result, url: now.url, ...(method === 'verify' ? {} : { state: now }) }; }
       reply({ result });
     } catch (error) { reply({ error: { code: error.code ?? 'TEST_ERROR', message: 'x' } }); }
   });
