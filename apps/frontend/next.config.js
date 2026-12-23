@@ -3,6 +3,8 @@ import { withSentryConfig } from '@sentry/nextjs';
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Keep jsdom's runtime stylesheet next to its modules during server rendering.
+  serverExternalPackages: ['isomorphic-dompurify'],
   experimental: {
     proxyTimeout: 90_000,
   },
