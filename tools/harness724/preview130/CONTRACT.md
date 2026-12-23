@@ -1,0 +1,194 @@
+# Preview 1.3.0 bridge contract, version 1
+
+The panel backend writes a job folder. A CLI that the Mac owner starts (`bridge.mjs`) runs the job
+through Browser Assistants 1.3.0 and writes back one status file. The two share only this folder:
+no port, no token and no tool names. The panel can ask for one thing: show these files in the
+Instagram composer of this account, then discard them.
+
+There is no way to ask for Next, Share, scheduling, saving a draft, typing, another site or an address.
+
+## Folder
+
+`POSTIZ_HARNESS724_PREVIEW130_DIR` is an absolute path on the owner's Mac, used by both sides. It must
+be a real folder (no symlink) of the same Mac user with mode `0700`. Files are `0600`, folders `0700`.
+
+| Path | Written by | Meaning |
+| --- | --- | --- |
+| `<job>/files/<name>` | panel | The one or two files |
+| `<job>/request.json` | panel, once | Written last: write `request.json.tmp`, then rename. Never changed afterwards |
+| `<job>/cancel` | panel, optional | An empty file asks the bridge to stop, discard and end the permission |
+| `<job>/claim` | bridge only | Marks the job as taken. The panel ignores it |
+| `<job>/status.json` | bridge only | Replaced by rename, so a read is always complete |
+| `bridge.json` | bridge only | `{version, state: "READY" \| "BUSY" \| "STOPPED", mock, job, updatedAt}`, renewed every 5 s |
+
+`<job>` is a new lowercase UUID v4 from the panel. Other names are ignored. A job runs at most once.
+A new attempt is always a new job. The bridge deletes nothing. The panel decides when to remove old jobs.
+
+## request.json
+
+All fields are required except `colors`. Any other field is refused. At most 16 KiB.
+
+```json
+{
+  "version": 1,
+  "job": "3f0c1f2e-6f0e-4c39-9d0e-0b7a3f6f2a11",
+  "createdAt": "2026-12-23T10:00:00.000Z",
+  "platform": "instagram",
+  "profile": "Test",
+  "account": "kurgu.kahve",
+  "files": [
+    { "name": "photo-1.png", "type": "image/png", "size": 1234, "sha256": "<64 hex>" },
+    { "name": "clip-1.mp4", "type": "video/mp4", "size": 56789, "sha256": "<64 hex>", "colors": ["#209f40", "#2040c0"] }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `createdAt` | ISO time. A job not picked up within 10 minutes is refused (`REQUEST_EXPIRED`) |
+| `profile` | Exact Chrome profile name, 1–60 characters |
+| `account` | Exact lowercase Instagram name without `@`, `^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$` |
+| `files` | One PNG, one MP4, or one of each. Together at most 5 MiB. They run in this order |
+| `files[].name` | `^[A-Za-z0-9][A-Za-z0-9_-]*\.(png\|mp4)$`, at most 100 characters, extension matches `type` |
+| `files[].colors` | MP4 only: 2–4 clearly different `#rrggbb` colours that are known to appear in the clip |
+
+The backend must have the owner's confirmation of the account before it writes the request.
+Do not put a session, cookie, token, caption or draft text in the folder.
+
+## status.json
+
+Until the file exists, show the job as waiting for the bridge. If `bridge.json` is missing, `STOPPED`
+or older than 20 s, the bridge is not running.
+
+```json
+{
+  "version": 1, "job": "…", "seq": 9, "mock": false,
+  "createdAt": "…", "updatedAt": "…",
+  "state": "SHOWING", "file": 0, "until": "2026-12-23T10:03:20.000Z",
+  "outcome": null, "reason": null,
+  "files": [{ "name": "photo-1.png", "type": "image/png", "attached": "YES", "preview": "SHOWN",
+              "notice": null, "playback": null, "playbackReason": null, "discarded": "NO" }],
+  "cleanup": { "tabs": "OPEN", "lease": "OPEN" }
+}
+```
+
+`seq` only grows. `updatedAt` is renewed at least every 5 s until `DONE`. `file` is the index of the
+file being worked on, or `null`. `until` is the end of the current wait, or `null`.
+
+| `state` | Meaning for the owner |
+| --- | --- |
+| `STARTING` | Files and the Harness connection are being checked |
+| `CHECKING_ACCOUNT` | The signed-in Instagram account is being read |
+| `AWAITING_APPROVAL` | The owner must approve in Terminal until `until`. The bridge's own window shows the command |
+| `OPENING` | A new background tab and its composer are being opened |
+| `ATTACHING` | The file is being given to the page, once |
+| `AWAITING_TAB` | MP4 only: the owner must bring the Instagram tab to the front until `until` |
+| `SHOWING` | The preview is open in Chrome until `until` |
+| `DISCARDING` | The composer is being discarded and its tab closed |
+| `CLEANING` | Remaining tabs are closed, the permission is ended and that is checked |
+| `DONE` | Final. `outcome` is set and the file does not change again |
+
+| `outcome` | Meaning |
+| --- | --- |
+| `PREVIEWED` | Every file was attached once and its preview seen, then discarded. All own tabs are closed and the end of the permission is verified |
+| `REFUSED` | Stopped before any file reached the page. Correct the cause and create a new job |
+| `CANCELLED` | Stopped by `cancel` or Ctrl+C, and cleaned up. `files` shows what had been attached |
+| `REVIEW` | A file reached or may have reached the page without full proof, or the cleanup is not verified. The owner looks at Chrome first. Never create the next job automatically |
+
+| Field | Values |
+| --- | --- |
+| `attached` | `NO`, `YES`, `UNCERTAIN` |
+| `preview` | `NOT_SEEN`, `SHOWN` (the crop step is open with the right account) |
+| `notice` | MP4 only: `absent`, `confirmed`, `still_open`. The one Reels notice `browser_preview_video` may confirm |
+| `playback` | MP4 only: `PROVEN` (time, frames and all `colors`), `MOVING` (time and frames only), `NOT_PROVEN` |
+| `playbackReason` | Harness reason for a playback that is not `PROVEN`, for example `tab_hidden` |
+| `discarded` | `NO`, `CONFIRMED` (discarded in the composer and seen gone), `TAB_CLOSED` (only the tab was closed) |
+| `cleanup.tabs` | `NONE`, `OPEN`, `CLOSED`, `UNVERIFIED` |
+| `cleanup.lease` | `NOT_REQUESTED`, `OPEN`, `ENDED` (verified), `UNVERIFIED` |
+
+Show `cleanup.lease: "UNVERIFIED"` prominently. The owner can check and end a permission without a
+password: `browser-assistants upload-lease status` and `browser-assistants upload-lease revoke`.
+A permission also ends by itself after 10 minutes.
+
+## Reasons
+
+`reason` is `null` only for `PREVIEWED`. It matches `^[A-Z][A-Z0-9_]{2,60}$`. Show an unknown code as it is.
+
+| Before a file is given (`REFUSED`) | |
+| --- | --- |
+| `REQUEST_INVALID`, `REQUEST_EXPIRED`, `FILE_INVALID` | Wrong request, too old, or the file differs from the request |
+| `HARNESS_UNAVAILABLE`, `HARNESS_VERSION` | No connection, or gateway or extension is not 1.3.0. The extension must be reloaded by hand after an update |
+| `PROFILE_NOT_LISTED`, `PROFILE_READ_ONLY` | The Chrome profile is not connected, or the site policy forbids it |
+| `LOGIN_REQUIRED`, `IDENTITY_UNKNOWN`, `IDENTITY_MISMATCH` | The signed-in account is missing, unclear or another one |
+| `APPROVAL_NOT_GIVEN`, `APPROVAL_SCOPE`, `LEASE_BUSY` | Not approved in 3 minutes or refused, scope differs, another permission is open |
+| `TARGET_PAGE_MISMATCH`, `COMPOSER_BLOCKED`, `COMPOSER_UNKNOWN`, `OTHER_FILE_FIELD`, `FILE_INPUT_UNKNOWN` | The page is not the expected one |
+
+| Usually after a file was given (`REVIEW`) | |
+| --- | --- |
+| `UPLOAD_UNCERTAIN` | No clear answer. It is never repeated |
+| `PREVIEW_UNVERIFIED`, `PLAYBACK_NOT_PROVEN` | The preview or the playing video could not be proven |
+| `DISCARD_UNVERIFIED`, `TAB_LEFT_OPEN`, `LEASE_END_UNVERIFIED` | The cleanup could not be proven |
+| `BRIDGE_STOPPED` | The bridge was killed. What the cleanup still proved is in `cleanup` |
+
+`CANCELLED_BY_PANEL` and `CANCELLED_BY_OWNER` belong to `CANCELLED`. Codes from Harness itself, such as
+`DOMAIN_DENIED`, `ACCOUNT_NOT_VERIFIED` or `PREVIEW_ONLY`, are passed on without their message.
+
+The status never contains page text, addresses, screenshots, tab or session ids, digests or paths.
+
+## Owner side
+
+```sh
+mkdir -p -m 700 "$POSTIZ_HARNESS724_PREVIEW130_DIR"
+node tools/harness724/preview130/bridge.mjs watch --dir "$POSTIZ_HARNESS724_PREVIEW130_DIR" \
+  --session-script <Browser Assistants 1.3.0 checkout>/scripts/preview-session.mjs
+```
+
+Needs Node 24.2 or later. `run <job>` handles one job instead. `--look` sets how long a preview stays
+open (0–120 s, default 20). The installed 1.3.0 app does **not** contain `preview-session.mjs`, so the
+reviewed copy has to be named. Only the released version is accepted (SHA-256 in `session.mjs`).
+
+1. The bridge reads the account from a fresh Instagram settings page, before it asks for anything.
+2. It asks Harness for the 10-minute permission for exactly this profile, account and these files, and
+   prints the `sudo browser-assistants upload-lease approve …` command. The owner runs it in another
+   Terminal window. The bridge never runs `sudo`.
+3. For each file it reads the account again, opens the composer in a new background tab, gives the file
+   once and looks for the crop step. For an MP4 it calls `browser_preview_video`. Harness itself presses
+   "Tamam" on the exact Reels notice, at most once, and checks the account link when it takes the file.
+4. It discards the composer, closes the tab, ends the permission and asks Harness again whether it is over.
+
+Step 4 runs after every outcome, a cancel, Ctrl+C and a closed Terminal window. If the bridge is killed,
+a small guard process does it. If both are gone, the closed connection ends the permission within
+Harness, at the latest after 10 minutes, and the next `watch` marks the job as `BRIDGE_STOPPED`.
+An open permission of another session is never ended.
+
+## Mock for the panel side
+
+```sh
+node tools/harness724/preview130/bridge.mjs mock --dir <private folder> [--scenario <name>] [--pace <ms>]
+node tools/harness724/preview130/bridge.mjs mock --list
+```
+
+The same bridge with a fictional Instagram in memory. It needs no Harness, Chrome, approval or network,
+approves by itself and sets `mock: true`. `ipc.mjs` has a reference for the panel side: `createJob`,
+`readStatus`, `readBridge` and `cancelJob`.
+
+## Tests
+
+```sh
+node --test tools/harness724/preview130/bridge.test.mjs
+POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/preview130/real.test.mjs
+```
+
+The second one uses the real session script, stdio client, gateway, owner command and page script in a
+private copy. jsdom stands in for Chrome, playback is simulated and the test user approves instead of root.
+
+## Limits
+
+- Not tried on real Instagram or in a real Chrome. The names of the controls are the ones recorded before.
+- Instagram can read or send a file from the moment it is attached, also if it is discarded afterwards.
+- An MP4 is shown only while its tab is in front. The bridge never brings a tab to the front.
+- Without `colors` a playing clip is only `MOVING`: some video moved, not proven to be this one.
+- The panel gets no picture of the preview. The owner looks at the tab in Chrome.
+- Panel backend and bridge must run as the same Mac user on the same Mac. Other processes of that user
+  can write jobs too, but every job still needs the owner's approval in Terminal.
+- PNG and MP4 only, one of each, together 5 MiB. Instagram only.
