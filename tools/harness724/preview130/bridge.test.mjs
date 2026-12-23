@@ -123,6 +123,16 @@ test('Ctrl+C in the real command: same cleanup, bridge marked as stopped', async
   assert.ok(!text.includes('sudo'), 'a mock never prints a real command');
 });
 
+test('the Terminal names the step that failed, the status does not', async () => {
+  const at = place(), job = await createJob(at.directory, post([PNG]));
+  const child = spawn(process.execPath, [BRIDGE, 'mock', '--dir', at.directory, '--pace', '5', '--look', '0', '--scenario', 'upload-refused'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let text = ''; child.stdout.on('data', chunk => { text += chunk; });
+  const status = await until(async () => { const now = await readStatus(at.directory, job); return now?.state === 'DONE' && now; });
+  child.kill('SIGINT'); await new Promise(done => child.once('exit', done));
+  assert.match(text, /: upload_file answered ACCOUNT_NOT_VERIFIED \(ATTACHING\)\./);
+  assert.ok(!JSON.stringify(status).includes('upload_file'));
+});
+
 test('a job runs once; one left behind by a dead bridge is closed and not repeated', async () => {
   const at = place(), job = await createJob(at.directory, post([PNG]));
   const both = await Promise.all([runJob(options(at, 'ok'), job), runJob(options(at, 'ok'), job)]);

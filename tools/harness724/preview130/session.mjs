@@ -47,7 +47,7 @@ export function attach(folder, pid) {
       const answer = await ask(control, { tool, args }, 80_000);
       if (!answer || typeof answer !== 'object') throw failure('HARNESS_ERROR');
       // Harness messages can quote page or profile data, so only the code is kept.
-      if (answer.error !== undefined) { const code = answer.error?.code ?? answer.error; throw failure(CODE.test(code) ? code : 'HARNESS_ERROR'); }
+      if (answer.error !== undefined) { const code = answer.error?.code ?? answer.error; throw Object.assign(failure(CODE.test(code) ? code : 'HARNESS_ERROR'), { tool }); }
       return answer;
     },
     end: () => ask(control, { end: true }, 15_000),

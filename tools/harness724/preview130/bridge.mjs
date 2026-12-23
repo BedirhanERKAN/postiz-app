@@ -73,7 +73,11 @@ export async function runJob(options, job, signal) {
       say(mock ? 'Mock: the approval comes by itself.\n' : `Approve within ${Math.round(ms / 60_000)} minutes in another Terminal window, or press Ctrl+C here:\n\n  ${approvalCommand(scope)}\n`);
       options.onApproval?.(scope);
     } });
-  } catch (error) { reason = error.message === 'FILE_INVALID' ? 'FILE_INVALID' : codeOf(error); }
+  } catch (error) {
+    reason = error.message === 'FILE_INVALID' ? 'FILE_INVALID' : codeOf(error);
+    // For the owner's Terminal only: a general code of Harness does not say which step it belongs to.
+    if (error.tool) say(`${job}: ${error.tool} answered ${reason} (${report.status.state}).`);
+  }
 
   let cleanup = { tabs: 'NONE', lease: 'NOT_REQUESTED' };
   if (session) {
