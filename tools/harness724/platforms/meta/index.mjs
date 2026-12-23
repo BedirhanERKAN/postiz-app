@@ -4,15 +4,16 @@
 import { randomUUID } from 'node:crypto';
 import { codeOf, ORIGIN, plainName, stop } from '../../preview130/flow.mjs';
 
-const SUITE = 'https://business.facebook.com';
-const VERSIONS = ['1.3.0', '1.4.0'], MAX_ELEMENTS = 500, MAX_CHARS = 40000, MAX_NEXT = 4;
-const TIME = { settle: 750, polls: 20, mediaPolls: 80 };
+export const SUITE = 'https://business.facebook.com';
+const VERSIONS = ['1.3.0', '1.4.0'], MAX_ELEMENTS = 500, MAX_CHARS = 40000;
+export const MAX_NEXT = 4;
+export const TIME = { settle: 750, polls: 20, mediaPolls: 80 };
 const HANDLE = /^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/, FILE = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(png|mp4)$/;
 const TYPES = { png: 'image/png', mp4: 'video/mp4' };
 const FIELDS = ['test', 'platform', 'kind', 'profile', 'account', 'pageId', 'instagram', 'file', 'caption'];
 
 // The only names that may ever be pressed, and when. 'post' is Instagram's menu entry, so it ends with the upload.
-const PRESS = {
+export const PRESS = {
   create: { names: ['yeni gonderi', 'new post', 'olustur', 'create'], roles: ['button', 'link'], before: true },
   menu: { names: ['gonderi', 'post'], roles: ['button', 'link'], before: true },
   picker: { names: null, roles: ['combobox'], before: true },
@@ -36,8 +37,10 @@ export const REELS_NOTICE = 'Video gönderileri artık Reels videoları olarak p
 
 // Answers given before anything reaches the page. After any other failure the outcome is unknown.
 const NOT_APPLIED = ['PREVIEW_ONLY', 'READ_ONLY', 'PROFILE_DISABLED', 'STALE_SNAPSHOT', 'STALE_REFERENCE', 'ELEMENT_COVERED', 'ELEMENT_NOT_VISIBLE', 'ELEMENT_DISABLED',
-  'ELEMENT_OFFSCREEN', 'HUMAN_INPUT_REQUIRED', 'SENSITIVE_FIELD', 'FIELD_NOT_VERIFIED', 'INVALID_ARGUMENTS', 'BROWSER_BUSY'];
-const NOT_GIVEN = [...NOT_APPLIED, 'DOMAIN_DENIED', 'UPLOAD_DENIED', 'UPLOAD_FILE_INVALID', 'UPLOAD_TARGET_REJECTED', 'UPLOAD_ACCEPT_MISMATCH', 'UPLOAD_EXPIRED', 'LEASE_DENIED', 'LEASE_USED', 'ACCOUNT_NOT_VERIFIED'];
+  'ELEMENT_OFFSCREEN', 'HUMAN_INPUT_REQUIRED', 'SENSITIVE_FIELD', 'FIELD_NOT_VERIFIED', 'INVALID_ARGUMENTS', 'BROWSER_BUSY',
+  // From the locks of pilot.mjs and of the panel's driver, which refuse before they send anything.
+  'PILOT_LOCKED', 'APPROVAL_EXPIRED', 'PUBLISH_LOCKED', 'CANCELLED_BY_PANEL', 'CANCELLED_BY_OWNER'];
+const NOT_GIVEN = [...NOT_APPLIED, 'DOMAIN_DENIED', 'UPLOAD_DENIED', 'UPLOAD_FILE_INVALID', 'UPLOAD_TARGET_REJECTED', 'UPLOAD_ACCEPT_MISMATCH', 'UPLOAD_EXPIRED', 'LEASE_DENIED', 'LEASE_USED', 'ACCOUNT_NOT_VERIFIED', 'FILE_MISMATCH'];
 const STALE = ['STALE_SNAPSHOT', 'STALE_REFERENCE'];
 
 // What the owner reads. No page text, account, address or file name is ever part of it.
@@ -78,11 +81,20 @@ export const DIAGNOSIS = {
   FINAL_DISABLED: 'Son ekran açık ama düğmesi etkin olmadı. Yükleme sürüyor olabilir.',
   FINAL_AMBIGUOUS: 'Son ekranda birden fazla yayın düğmesi var. Hiçbirine basılmadı.',
   SCHEDULE_ACTIVE: 'Son düğme yayın yerine zamanlama yapıyor. Zamanlamaya dokunulmadı.',
+  FINAL_LOST: 'Son ekran göründü ama yerinde kalmadı. Sekmeye bak.',
+  PILOT_INVALID: 'Pilot kapsamı eksik, hatalı veya 10 dakikadan uzun.',
+  PILOT_NOT_APPROVED: 'Bu kapsamın tam özeti onaylanmadı. Hiçbir şey açılmadı.',
+  APPROVAL_EXPIRED: 'Pilot süresi doldu. Yeni kapsam ve onay gerekiyor.',
+  PILOT_LOCKED: 'İstek onaylanan kapsamın dışındaydı ve gönderilmedi.',
+  UPLOAD_NOT_PERMITTED: 'Browser Assistants bu oturuma dosya yükleme vermiyor. Sahibin dosya izni yok veya profilde trafik kaydı açık.',
+  LEASE_USED: 'Bu kapsam bir kez kullanıldı. Yeni kapsam ve onay gerekiyor.',
+  FILE_MISMATCH: 'Hazırlanan dosya onaylanan özetle aynı değil veya okunamadı. Dosya verilmedi.',
+  PUBLISH_LOCKED: 'Yayın kilidi bir işlemi reddetti.',
   PRESS_FORBIDDEN: 'Adaptör izinli olmayan bir düğmeye basmayı reddetti.',
   CANCELLED_BY_PANEL: 'İş panelden durduruldu.', CANCELLED_BY_OWNER: 'İş sahibi tarafından durduruldu.',
 };
 
-const squash = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+export const squash = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 const named = (items, names) => items.filter(item => names.includes(plainName(item.name)));
 const pressable = item => ['button', 'link'].includes(item.role) && !item.disabled && item.ref;
 const dialogs = items => items.filter(item => ['dialog', 'alertdialog'].includes(item.role));
@@ -319,11 +331,14 @@ async function run(driver, input, result, time, opened) {
   function buttons(items, names) { return named(items, names).filter(item => item.role === 'button'); }
   const site = platform === 'instagram' ? instagramSite : facebookSite;
 
+  // Harness compares short lines exactly. An editor breaks longer texts into paragraphs, so there only the words count.
+  async function holds(tab, field, value, seen) {
+    if (value.includes('\n') || value.length > 2000) return squash(seen.text).includes(squash(value)) || seen.items.some(item => item.name === field.name && squash(item.value) === squash(value));
+    return (await call('verify', { profile, tabId: tab.tabId, conditions: [{ type: 'element', locator: { role: field.role, name: field.name }, state: 'value', value }], timeoutMs: 0 })).matched === true;
+  }
   // Written once. The page has to keep exactly this text, seen twice.
   async function write(tab, page, field) {
-    const locator = { role: field.role, name: field.name };
-    const holds = async value => (await call('verify', { profile, tabId: tab.tabId, conditions: [{ type: 'element', locator, state: 'value', value }], timeoutMs: 0 })).matched === true;
-    if (!await holds('')) stop('CAPTION_NOT_EMPTY');
+    if (!await holds(tab, field, '', page)) stop('CAPTION_NOT_EMPTY');
     if (squash(page.text).includes(squash(caption))) stop('CAPTION_NOT_EMPTY'); // Seeing it later would prove nothing.
     await halt();
     try { await call('fill', { profile, tabId: tab.tabId, snapshotId: page.snapshotId, ref: field.ref, value: caption }); }
@@ -334,8 +349,8 @@ async function run(driver, input, result, time, opened) {
     result.caption = 'UNCERTAIN';
     for (let poll = 0, kept = 0; poll < time.polls; poll++) {
       await pause();
-      const seen = await look(tab), exact = !caption.includes('\n') && caption.length <= 2000;
-      kept = (exact ? await holds(caption) : squash(seen.text).includes(squash(caption)) || seen.items.some(item => item.name === field.name && squash(item.value) === squash(caption))) ? kept + 1 : 0;
+      const seen = await look(tab);
+      kept = await holds(tab, field, caption, seen) ? kept + 1 : 0;
       // Instagram's own counter shows what its editor took, not only what the page displays.
       const count = platform === 'instagram' ? /(\d[\d.,]*)\s*\/\s*2[.,]?200/.exec(seen.text)?.[1].replace(/\D/g, '') : undefined;
       if (count !== undefined) result.counter = [caption.length, [...caption].length].includes(Number(count)) ? 'MATCHES' : 'DIFFERS';
@@ -344,7 +359,7 @@ async function run(driver, input, result, time, opened) {
     stop('CAPTION_UNPROVEN');
   }
 
-  const health = await call('health', {}).catch(() => stop('HARNESS_UNAVAILABLE'));
+  const health = await call('health', {}).catch(error => { if (NOT_APPLIED.includes(error.code)) throw error; stop('HARNESS_UNAVAILABLE'); });
   if (health?.server !== 'browser-assistants' || !VERSIONS.includes(health.version)) stop('HARNESS_VERSION');
   if (!Array.isArray(health.profiles) || health.profiles.filter(name => name === profile).length !== 1) stop('PROFILE_NOT_LISTED');
   const browser = health.browsers?.find(item => item.browserName === profile), rules = health.profilePolicies?.[profile];
@@ -409,6 +424,11 @@ async function run(driver, input, result, time, opened) {
     await pause();
   }
   await at('FINAL');
+  // It has to stay: the same screen, one enabled button and, where it is still shown, the same text.
+  await pause();
+  const stays = await look(tab), end = site.read(stays), [field] = end.field ?? [];
+  if (end.final?.length !== 1 || end.final[0].disabled || pressed.has(end.key)) stop('FINAL_LOST');
+  if (caption && field && !await holds(tab, field, caption, stays)) stop('CAPTION_UNPROVEN');
   result.final = 'SEEN';
   if (result.media !== 'ACCEPTED') stop('MEDIA_UNVERIFIED');
   return tab;
