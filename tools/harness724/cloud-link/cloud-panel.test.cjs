@@ -84,13 +84,10 @@ const config = () => {
   const value = JSON.parse(/^\{.*\}$/m.exec(printed)[0]);
   return link.checkConfig({ ...value, dir: mac, ssh: { host: 'cloud.invalid', port: 22, user: 'preview', identity: '/none/id', knownHosts: '/none/known_hosts' } });
 };
-async function connect(scenario = 'ok') {
-  const bridge = spawn(process.execPath, [join(__dirname, '../preview130/bridge.mjs'), 'mock', '--dir', mac, '--scenario', scenario, '--pace', '40'], { stdio: 'ignore' });
+async function connect(scenario = 'ok', pace = '40') {
+  const bridge = spawn(process.execPath, [join(__dirname, '../preview130/bridge.mjs'), 'mock', '--dir', mac, '--scenario', scenario, '--pace', pace], { stdio: 'ignore' });
   stops.push(() => new Promise(done => { if (bridge.exitCode !== null) return done(); bridge.once('close', done); bridge.kill('SIGTERM'); }));
-  const [command, ...parts] = /^restrict,command="([^"]+)"$/m.exec(printed)[1].split(' ');
-  const stop = new AbortController();
-  const done = link.runLink({ config: config(), signal: stop.signal, pace: 60, retry: 100, dial: () => spawn(process.env.H724_CLOUD_NODE ?? command, parts, { stdio: ['pipe', 'pipe', 'inherit'] }) });
-  stops.push(async () => { stop.abort(); await done; });
+  dial();
   // First this bridge, then a report that is newer than it. An earlier test may have left its own.
   let since = 0;
   for (const folder of [mac, join(home, 'cloud-preview130')]) {
@@ -98,6 +95,12 @@ async function connect(scenario = 'ok') {
     for (const end = Date.now() + 10_000; !ready(); await pause(50)) assert.ok(Date.now() < end, 'the Mac connects');
     since = Date.now();
   }
+}
+function dial() {
+  const [command, ...parts] = /^restrict,command="([^"]+)"$/m.exec(printed)[1].split(' ');
+  const stop = new AbortController();
+  const done = link.runLink({ config: config(), signal: stop.signal, pace: 60, retry: 100, dial: () => spawn(process.env.H724_CLOUD_NODE ?? command, parts, { stdio: ['pipe', 'pipe', 'inherit'] }) });
+  stops.push(async () => { stop.abort(); await done; });
 }
 
 async function until(check, message, ms = 15_000) {
@@ -162,6 +165,22 @@ test('cloud panel: a link that ends is reported to the server at once', async ()
   await stops.at(-1)();
   const path = join(home, 'cloud-preview130/bridge.json');
   for (const end = Date.now() + 3000; JSON.parse(readFileSync(path)).state !== 'STOPPED'; await pause(50)) assert.ok(Date.now() < end, 'STOPPED');
+});
+
+test('cloud panel: a link that ends during a preview is named as the reason, never as a success', async () => {
+  const before = jobs();
+  await connect('ok', '300');
+  await press([image()]);
+  await until(() => shown('Working in Chrome'), 'the open preview');
+  const job = jobs().find(name => !before.includes(name));
+  const own = () => JSON.parse(readFileSync(join(mac, job, 'status.json')));
+  await until(() => own().state === 'SHOWING', 'the shown picture');
+  await stops.at(-1)();
+  await until(() => own().state === 'DONE', 'the cleanup');
+  assert.deepEqual([own().outcome, own().cleanup], ['CANCELLED', { tabs: 'CLOSED', lease: 'ENDED' }]);
+  dial();
+  await until(() => shown('The connection to your Mac broke or was ended there, so this preview was stopped.'), 'the reason');
+  assert.deepEqual([shown('The outcome is not proven.'), shown('Nothing was shared.')], [true, false]);
 });
 
 test('cloud panel: another signed-in account is refused and named as the reason', async () => {

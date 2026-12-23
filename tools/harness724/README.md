@@ -416,7 +416,7 @@ permission ended. The Reels notice was absent in both runs.
 ### From Postiz on a server
 
 `POSTIZ_HARNESS724_MODE=cloud` with [cloud-link](cloud-link/CONTRACT.md) hands the same preview to the owner's Mac over an SSH
-connection that the Mac opens. It is a separate, explicit choice, covers only this preview and has been tested offline only.
+connection that the Mac opens. It is a separate, explicit choice, covers only this preview and has never been used with a real account.
 `panel.sh cloud` is its rehearsal on a staging server, with one fictional account and a test bridge.
 
 ## Preparing a post for a chosen target
