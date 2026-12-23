@@ -168,7 +168,9 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
 
 // Hands one preview to the bridge that the owner started, through the folder both share. Nothing here
 // opens Chrome, starts a process, holds a permission or can approve one, and nothing is ever repeated.
-export function previews(file: string, directory: string, test: boolean, now = () => Date.now()) {
+// With `sealed` the bridge is on another machine: the job also gets a signed copy for tools/harness724/cloud-link.
+export function previews(file: string, directory: string, test: boolean, now = () => Date.now(),
+  sealed?: (who: { org: string; operator: string; integration: string }, request: { createdAt: string }) => string) {
   privateFolder(directory);
   const db = openDatabase(file);
   // One permission exists on this Mac at a time, so one run can be open. A closed one has no value there.
@@ -242,7 +244,9 @@ export function previews(file: string, directory: string, test: boolean, now = (
           await rename(join(staged, mediaName(item)), path).catch(() => writeFile(path, media[index], { mode: 0o600, flag: 'wx' }));
         }
         const request = join(folder, 'request.json');
-        await writeFile(request + '.tmp', JSON.stringify({ version: 1, job: id, createdAt: at, platform, profile, account, files }), { mode: 0o600, flag: 'wx' });
+        const value = { version: 1, job: id, createdAt: at, platform, profile, account, files };
+        if (sealed) await writeFile(join(folder, 'sealed.json'), sealed({ org, operator, integration }, value), { mode: 0o600, flag: 'wx' });
+        await writeFile(request + '.tmp', JSON.stringify(value), { mode: 0o600, flag: 'wx' });
         // The bridge looks for this name only, so it never sees half a job.
         await rename(request + '.tmp', request);
       } catch {

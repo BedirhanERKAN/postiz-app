@@ -6,6 +6,8 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute, join, resolve } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
+import { cloudAccount, cloudLink, seal } from '../../services/harness724/cloud';
+import type { CloudLink } from '../../services/harness724/cloud';
 import { checkStaged, choices, onLoopback, prepare, preview, testComposer } from '../../services/harness724/composer';
 import { discover, socialSites } from '../../services/harness724/discovery';
 import { fixtures } from '../../services/harness724/fixtures';
@@ -90,6 +92,33 @@ export class Harness724Controller {
     return { org, user, root, file: test ? file + '.loopback' : file, directory: mode === 'local' ? directory : undefined, test,
       harness: <T>(operation: (call: Mcp) => Promise<T>) => mode === 'local'
         ? withMacHarness(root, call => operation(test ? onLoopback(test, call) : call)) : withLocalHarness(root, operation) };
+  }
+
+  // Postiz on a server, the owner's Chrome on their Mac. Only the three preview routes exist in this mode, for the one
+  // named owner. Nothing here reaches the Mac: it collects signed jobs itself, see tools/harness724/cloud-link.
+  private async cloudScope(req: Session) {
+    const org = req.org?.id;
+    const user = req.user?.id;
+    if (!org || !user || req.cookies?.impersonate || req.headers.impersonate || user !== process.env.POSTIZ_HARNESS724_OWNER) throw new ForbiddenException();
+    const membership = await this.db.userOrganization.findFirst({
+      where: { userId: user, organizationId: org, disabled: false, role: { in: ['SUPERADMIN'] } }, select: { id: true },
+    });
+    if (!membership) throw new ForbiddenException();
+    const file = process.env.POSTIZ_HARNESS724_LEDGER;
+    const directory = process.env.POSTIZ_HARNESS724_HANDOFF;
+    if (!file || !directory || !isAbsolute(file) || !isAbsolute(directory)) throw new ServiceUnavailableException();
+    let link: CloudLink;
+    try {
+      link = cloudLink(process.env.POSTIZ_HARNESS724_CLOUD_LINK);
+    } catch {
+      throw new ServiceUnavailableException('PREVIEW_UNAVAILABLE');
+    }
+    const test = testComposer();
+    return { org, user, file: file + (test ? '.cloud.loopback' : '.cloud'), directory, test, link };
+  }
+
+  private previewAccess(req: Session): Promise<{ org: string; user: string; file: string; directory?: string; test?: string; link?: CloudLink }> {
+    return process.env.POSTIZ_HARNESS724_MODE === 'cloud' ? this.cloudScope(req) : this.scope(req);
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -236,13 +265,13 @@ export class Harness724Controller {
   }
 
   // Previews run in the bridge that the owner starts on this Mac. Files wait in a private folder of their own.
-  private previewScope({ org, user, file, directory, test }: { org: string; user: string; file: string; directory?: string; test?: string }) {
+  private previewScope({ org, user, file, directory, test, link }: { org: string; user: string; file: string; directory?: string; test?: string; link?: CloudLink }) {
     if (!directory) throw new NotFoundException();
     const shared = process.env.POSTIZ_HARNESS724_PREVIEW130_DIR;
     if (!shared || !isAbsolute(shared)) throw new ServiceUnavailableException('PREVIEW_UNAVAILABLE');
     return { staged: join(directory, 'preview130', keyFor(org, user)), open: () => {
       privateFolder(directory);
-      return previews(file, resolve(shared), Boolean(test));
+      return previews(file, resolve(shared), Boolean(test), undefined, link && ((who, request) => seal(link, who, request)));
     } };
   }
 
@@ -250,7 +279,7 @@ export class Harness724Controller {
   @Post('preview130/media')
   async previewMedia(@Req() req: Session, @Query('name') name: string, @Query('type') type: string,
     @Query('size') size: string, @Query('sha256') sha256: string) {
-    const { staged, open } = this.previewScope(await this.scope(req));
+    const { staged, open } = this.previewScope(await this.previewAccess(req));
     if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['content-length'] !== size) throw new BadRequestException('MEDIA_INVALID');
     return this.withStore(open, async () => {
       const [media] = previewFiles([{ name, type, size: Number(size), sha256 }]);
@@ -262,8 +291,8 @@ export class Harness724Controller {
   // Asks for one preview of the account behind a Postiz channel. It answers at once and never publishes.
   @Post('preview130')
   async startPreview(@Req() req: Session, @Body() body: unknown) {
-    const scope = await this.scope(req);
-    const { org, user, file } = scope;
+    const scope = await this.previewAccess(req);
+    const { org, user, file, link } = scope;
     const { staged, open } = this.previewScope(scope);
     const { integrationId, profile, target: id, files } = (body ?? {}) as Record<string, unknown>;
     if (Object.keys(body ?? {}).sort().join() !== 'files,integrationId,profile,target' || typeof integrationId !== 'string' || !integrationId ||
@@ -277,6 +306,12 @@ export class Harness724Controller {
       if (!channel) throw new NotFoundException('CHANNEL_UNKNOWN');
       const [platform, site] = [...socialSites].find(([, item]) => item.providers.includes(channel.providerIdentifier)) ?? [];
       if (!platform || !site?.composer) throw new ConflictException(site?.autosaves ? 'DRAFT_AUTOSAVE' : 'COMPOSER_UNKNOWN');
+      if (link) {
+        // No page can be read from here. The bridge on the Mac reads the signed-in account before it asks for anything.
+        if (platform !== 'instagram') throw new Error('PLATFORM_MISMATCH');
+        const account = cloudAccount(link, integrationId, profile, id, channel.profile);
+        return store.start({ org, operator: user, integration: integrationId, platform, profile, account, files: chosen }, staged);
+      }
       const target = await this.withStore(() => inventory(file), accounts => accounts.channelTarget(org, profile, id,
         { provider: channel.providerIdentifier, internalId: channel.internalId, handle: channel.profile }));
       return store.start({ org, operator: user, integration: integrationId, platform, profile, account: target.handle, files: chosen }, staged);
@@ -286,7 +321,7 @@ export class Harness724Controller {
   @Get('preview130/:id')
   @Header('Cache-Control', 'no-store')
   async previewStatus(@Req() req: Session, @Param('id') id: string) {
-    const scope = await this.scope(req);
+    const scope = await this.previewAccess(req);
     return this.withStore(this.previewScope(scope).open, store => store.status(scope.org, scope.user, id));
   }
 
