@@ -4,7 +4,8 @@ import { isAbsolute } from 'node:path';
 
 // The cloud side of tools/harness724/cloud-link. It signs one preview request for the owner's Mac.
 // It opens no connection, knows no Harness tool and cannot approve anything.
-export type CloudChannel = { integration: string; profile: string; account: string };
+// Without a platform an entry allows the Instagram preview alone, as before.
+export type CloudChannel = { integration: string; profile: string; account: string; platform?: string };
 export type CloudLink = { link: string; key: string; channels: CloudChannel[] };
 export const sealedMs = 2 * 60 * 1000;
 
@@ -25,7 +26,8 @@ export function cloudLink(path: string | undefined): CloudLink {
   const { version, link, key, channels } = JSON.parse(ownFile(path)) as CloudLink & { version: unknown };
   const text = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 200;
   if (version !== 1 || !text(link) || !text(key) || !isAbsolute(key) || !Array.isArray(channels) || !channels.length ||
-    channels.some(item => !text(item?.integration) || !text(item.profile) || !/^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/.test(item.account))) {
+    channels.some(item => !text(item?.integration) || !text(item.profile) || (item.platform !== undefined && !/^[a-z]{1,20}$/.test(item.platform)) ||
+      !(item.platform ? /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_-])?$/ : /^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/).test(item.account))) {
     throw new Error('CLOUD_LINK_INVALID');
   }
   return { link, key, channels };
@@ -48,6 +50,14 @@ export function cloudChannels(link: CloudLink, rows: { id: string; name: string;
     } catch { /* The names do not agree. */ }
     return [];
   });
+}
+
+// The same for the last screen of one platform. A channel is its handle or, where Postiz stores no handle, its own id.
+export function cloudTarget({ channels }: CloudLink, platform: string, row: { id: string; profile: string | null; internalId: string }) {
+  const handle = (row.profile ?? '').replace(/^@/, '').toLowerCase();
+  const item = channels.find(entry => entry.integration === row.id && (entry.platform ?? 'instagram') === platform);
+  const kind = item && item.account === handle ? 'handle:' : item && item.account === row.internalId ? 'id:' : undefined;
+  return item && kind ? { profile: item.profile, account: item.account, target: kind + item.account } : undefined;
 }
 
 export function seal({ link, key }: CloudLink, who: { org: string; operator: string; integration: string }, request: { createdAt: string }) {

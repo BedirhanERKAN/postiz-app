@@ -77,7 +77,7 @@ afterEach(async () => {
   root = undefined;
   for (const stop of stops.reverse()) await stop();
   // The account inventory and Postiz's own channel list are never loaded.
-  assert.deepEqual([...new Set(requests)].filter(route => !/^(?:GET \/harness724|POST \/harness724\/preview130(?:\/media)?|GET \/harness724\/preview130\/[0-9a-f-]{36})$/.test(route)), []);
+  assert.deepEqual([...new Set(requests)].filter(route => !/^(?:GET \/harness724(?:\/delivery724|\/final724)?|POST \/harness724\/(?:preview130(?:\/media)?|final724(?:\/cancel)?)|GET \/harness724\/preview130\/[0-9a-f-]{36})$/.test(route)), []);
 });
 
 const config = () => {
@@ -126,8 +126,8 @@ async function open(ready = () => control('Postiz channel'), Component = Page) {
   await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } }, createElement(Component))));
   await until(ready, 'the page loads');
 }
-async function press(files, action) {
-  await open(undefined,action ? require(join(output,'apps/frontend/src/components/harness724/launch-preview.js')).default : Page);
+async function press(files) {
+  await open();
   await choose('Postiz channel', 'panel-channel-instagram');
   await choose('Chrome profile for this channel', 'Test');
   await choose('Account in this profile', options('Account in this profile')[0]);
@@ -136,26 +136,6 @@ async function press(files, action) {
     control('One PNG image').dispatchEvent(new window.Event('change', { bubbles: true }));
   });
   await until(() => !tick().disabled, 'the files are read');
-  if(action){
-    const set=async(el,value)=>act(async()=>{
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value)
-      el.dispatchEvent(new window.Event('input',{bubbles:true}))
-      el.dispatchEvent(new window.Event('change',{bubbles:true}))
-    })
-    await set(box.querySelector('textarea'),'Önizleme #test')
-    assert.equal(box.querySelector('pre').textContent,'Önizleme #test')
-    if(action==='later'){
-      const date=new Date(Date.now()+3000)
-      await set(box.querySelector('[type=datetime-local]'),new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19))
-    }
-    await act(async()=>tick().click())
-    await act(async()=>button(action==='later'?'Önizlemeyi zamanla':'Şimdi Paylaş · Yalnızca önizle').click())
-    if(action==='later'){
-      assert.ok(shown('Bekliyor'))
-      assert.equal(requests.filter(r=>r.startsWith('POST')).length,0)
-    }
-    return
-  }
   await act(async () => tick().click());
   await act(async () => button('Show preview only').click());
 }
@@ -239,7 +219,7 @@ test('cloud panel: what the server prints is free of secrets and pairs with a re
   const secret = readFileSync(join(home, 'cloud-signing.pem'), 'utf8').split('\n')[1];
   assert.equal(printed.includes(secret), false);
   assert.deepEqual(['cloud-signing.pem', 'cloud.json', 'cloud-preview130'].map(name => statSync(join(home, name)).mode & 0o777), [0o600, 0o600, 0o700]);
-  assert.deepEqual(config().channels, [{ integration: 'panel-channel-instagram', profile: 'Test', account: 'kurgu.kahve' }]);
+  assert.deepEqual(config().channels.slice(0, 1), [{ integration: 'panel-channel-instagram', profile: 'Test', account: 'kurgu.kahve' }]);
   if (!existsSync('/usr/bin/ssh')) return;
   // -G only prints what ssh would use. It opens no connection.
   const { spawnSync } = require('node:child_process');
@@ -252,10 +232,72 @@ test('cloud panel: what the server prints is free of secrets and pairs with a re
   }
 });
 
-for(const action of ['now','later'])test('launches Instagram '+action+' only preview endpoint',async()=>{
-  await connect()
-  await press([image(),new File([mp4],'clip.mp4',{type:'video/mp4'})],action)
-  await until(()=>shown('Image preview: confirmed')&&shown('Video preview: confirmed'),'verified')
-  assert.equal(requests.filter(r=>r==='POST /harness724/preview130').length,1)
-  assert.equal(requests.some(r=>r.includes('/posts')),false)
-})
+// ---- /launches: six targets, the last screen before publishing ----
+const Launches = () => require(join(output, 'apps/frontend/src/components/harness724/launch-preview.js')).default;
+const platforms = ['Instagram', 'Facebook', 'LinkedIn', 'X', 'YouTube', 'TikTok'];
+const set = (item, value) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item), 'value').set.call(item, value);
+  for (const name of ['input', 'change']) item.dispatchEvent(new window.Event(name, { bubbles: true }));
+});
+const confirm = () => [...box.querySelectorAll('label')].find(item => item.textContent.includes('karşılaştırdım')).querySelector('input');
+const target = name => box.querySelector(`fieldset[aria-label="${name}"]`);
+const jobRows = () => [...box.querySelectorAll('ul[aria-label="Önizleme işleri"] li')].map(item => item.textContent);
+async function fillLaunches(chosen, { files = [image(), new File([mp4], 'clip-1.mp4', { type: 'video/mp4' })], when } = {}) {
+  await open(() => target('TikTok'), Launches());
+  await set([...box.querySelectorAll('label')].find(item => item.textContent.startsWith('Ortak metin')).querySelector('textarea'), 'Sentetik deneme #test');
+  await set(control('Video başlığı'), 'Deneme başlığı');
+  await set(control('YouTube için'), 'no');
+  await act(async () => {
+    Object.defineProperty(control('Bir PNG'), 'files', { configurable: true, value: files });
+    control('Bir PNG').dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  await until(() => files.every(file => shown(file.name + ' ·')), 'the files are read');
+  for (const name of chosen) await act(async () => target(name).querySelector('input[type=checkbox]').click());
+  if (when) await set(control('Önizleme zamanı'), new Date(when - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19));
+}
+const send = async name => { await act(async () => confirm().click()); await act(async () => button(name).click()); };
+
+test('launches: one press shows six targets on their last screen, and nothing is published', async () => {
+  await connect();
+  await fillLaunches(platforms);
+  assert.ok(shown('Yayın kilidi açık') && button('Şimdi son ekranı göster').disabled, 'nothing starts without the tick');
+  await send('Şimdi son ekranı göster');
+  await until(() => jobRows().filter(row => row.includes('Son ekran görüldü ve kapatıldı. Yayınlanmadı.')).length === 6, 'six last screens', 50_000);
+  assert.deepEqual(platforms.filter(name => !jobRows().some(row => row.startsWith(name + ' ·'))), []);
+  assert.equal(requests.filter(route => route === 'POST /harness724/final724').length, 1);
+  for (const job of jobs().filter(name => existsSync(join(mac, name, 'status.json')))) {
+    const status = JSON.parse(readFileSync(join(mac, job, 'status.json')));
+    assert.deepEqual([status.outcome, status.final.screen, status.cleanup.tabs], ['PREVIEWED', 'SHOWN', 'CLOSED']);
+  }
+});
+
+test('launches: a planned preview survives a closed page and starts by itself', async () => {
+  await connect();
+  await fillLaunches(['X'], { files: [], when: Date.now() + 6000 });
+  assert.ok(button('Şimdi son ekranı göster').disabled, 'a chosen time cannot be skipped by accident');
+  await send('Önizlemeyi zamanla');
+  await until(() => jobRows()[0]?.includes('Zamanını bekliyor'), 'the plan');
+  await act(async () => root.unmount());
+  await pause(1000);
+  await open(() => jobRows().length > 0, Launches());
+  await until(() => jobRows()[0].includes('Son ekran görüldü ve kapatıldı.'), 'the last screen', 20_000);
+});
+
+test('launches: a plan can be cancelled, and a changed text needs a new tick', async () => {
+  await fillLaunches(['LinkedIn'], { files: [], when: Date.now() + 3600_000 });
+  await act(async () => confirm().click());
+  await set(target('LinkedIn').querySelector('textarea'), 'Başka metin');
+  assert.deepEqual([confirm().checked, button('Önizlemeyi zamanla').disabled], [false, true]);
+  await send('Önizlemeyi zamanla');
+  await until(() => jobRows()[0]?.startsWith('LinkedIn') && jobRows()[0].includes('Zamanını bekliyor'), 'the plan');
+  await act(async () => button('İptal et').click());
+  await until(() => jobRows()[0].includes('İptal edildi.'), 'the end');
+});
+
+test('launches: what a target cannot take is said before anything is sent', async () => {
+  await fillLaunches(['Instagram', 'X', 'YouTube'], { files: [] });
+  assert.ok(target('Instagram').textContent.includes('Medya gerekli.') && target('YouTube').textContent.includes('Video gerekli.'));
+  await set(target('X').querySelector('textarea'), 'a'.repeat(281));
+  assert.ok(target('X').textContent.includes('281/280') && target('X').textContent.includes('Metin çok uzun.'));
+  assert.deepEqual([confirm().disabled, requests.some(route => route.startsWith('POST'))], [true, false]);
+});

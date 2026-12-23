@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   ValidationPipe,
@@ -1138,12 +1139,24 @@ export class PostsService {
     return this._postRepository.getPostByForWebhookId(id, integrationId);
   }
 
+  // An installation that only previews (PZ724_DELIVERY) never queues a post,
+  // whichever way the request came in: panel, public API, agent or autopost.
+  private checkPublishLock() {
+    if (process.env.PZ724_DELIVERY) {
+      throw new ForbiddenException('PUBLISH_LOCKED');
+    }
+  }
+
   async startWorkflow(
     taskQueue: string,
     postId: string,
     orgId: string,
     state: State
   ) {
+    if (state !== 'DRAFT') {
+      this.checkPublishLock();
+    }
+
     try {
       const workflows = this._temporalService.client
         .getRawClient()
@@ -1326,6 +1339,10 @@ export class PostsService {
     creationMethod: CreationMethod,
     keepGroup = false
   ): Promise<any[]> {
+    if (body.type !== 'draft') {
+      this.checkPublishLock();
+    }
+
     const postList = [];
     const batchId = uuidv4();
 
@@ -1705,6 +1722,9 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
+    if (state !== 'DRAFT') {
+      this.checkPublishLock();
+    }
     await this._postRepository.changeState(id, state);
 
     try {
@@ -1727,6 +1747,10 @@ export class PostsService {
   ) {
     const getPostById = await this._postRepository.getPostById(id, orgId);
     const queued = getPostById.state === 'QUEUE';
+
+    if (queued || (action === 'schedule' && getPostById.state !== 'DRAFT')) {
+      this.checkPublishLock();
+    }
 
     if (queued && action !== 'schedule' && dayjs(date).isBefore(dayjs())) {
       throw new BadRequestException(

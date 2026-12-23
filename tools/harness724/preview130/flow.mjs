@@ -334,7 +334,8 @@ export async function windDown({ session, profile, ledger, leaseStatus, pauseMs 
 
 // The first unproven thing wins over a good result, and a file that was given is never "refused".
 export function conclude(status, reason, cleanup) {
-  const given = status.files.some(file => file.attached !== 'NO'), unclear = status.files.some(file => file.attached === 'UNCERTAIN');
+  const text = status.final?.text ?? 'NO';
+  const given = text !== 'NO' || status.files.some(file => file.attached !== 'NO'), unclear = text === 'UNCERTAIN' || status.files.some(file => file.attached === 'UNCERTAIN');
   const stopped = ['CANCELLED_BY_PANEL', 'CANCELLED_BY_OWNER'].includes(reason);
   const left = cleanup.tabs === 'UNVERIFIED' ? 'TAB_LEFT_OPEN' : cleanup.lease === 'UNVERIFIED' ? 'LEASE_END_UNVERIFIED' : null;
   if (!reason && !left) return { outcome: 'PREVIEWED', reason: null };

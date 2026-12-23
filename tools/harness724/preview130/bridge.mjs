@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { abandonedJobs, cancelled, checkDirectory, checkFiles, claim, firstStatus, HEARTBEAT_MS, JOB, readRequest, readStatus, statusWriter, waitingJobs, writeBridge } from './ipc.mjs';
-import { codeOf, conclude, preview, windDown } from './flow.mjs';
+import { codeOf, conclude, preview, stop, windDown } from './flow.mjs';
+import { adapters } from './adapters.mjs';
+import { finalScreen } from './final.mjs';
 import { chromeTab } from './foreground.mjs';
 import { APP, attach, checkScript, leaseStatus, openSession, privateFolder } from './session.mjs';
 
@@ -40,26 +42,30 @@ function keepLedger(folder, value) {
 const settle = (status, reason, cleanup) => {
   // The cleanup may have closed a tab that could not be closed before.
   const files = status.files.map(file => file.attached !== 'NO' && file.discarded === 'NO' && cleanup.tabs === 'CLOSED' ? { ...file, discarded: 'TAB_CLOSED' } : file);
-  return { files, cleanup, ...conclude({ files }, reason, cleanup) };
+  return { files, cleanup, ...conclude({ ...status, files }, reason, cleanup) };
 };
 
 export async function runJob(options, job, signal) {
   const { directory, script, app, node, lease, env = {}, time = TIME, mock = false, guard = true } = options;
   let request, reason = null;
   try { request = await readRequest(directory, job); } catch (error) { reason = error.message; }
-  const report = await claim(directory, firstStatus(job, request?.files ?? [], mock));
+  const report = await claim(directory, firstStatus(job, request?.files ?? [], mock, request?.version === 2));
   if (!report) return null; // Another bridge has it.
   if (reason) return report.finish({ outcome: 'REFUSED', reason });
 
   const ledger = { opening: false, tabs: [], lease: { requested: false, requestId: null }, save() {} };
   let session = null, watcher = null, folder;
   const halted = async () => signal?.aborted ? 'CANCELLED_BY_OWNER' : await cancelled(directory, job) ? 'CANCELLED_BY_PANEL' : null;
+  const final = request.version === 2, adapter = final ? (options.adapters ?? adapters).get(request.platform) : null;
   try {
+    // The reviewed session of 1.3.0 can neither type nor go on, so no job reaches a real last screen from here.
+    if (final && !mock) stop('FINAL_NOT_PERMITTED');
+    if (final && !adapter) stop('ADAPTER_REQUIRED');
     const files = await checkFiles(directory, request);
     folder = privateFolder();
-    const childEnv = mock ? { ...env, H724_FAKE_ACCOUNT: request.account, H724_FAKE_PROFILE: request.profile, H724_FAKE_STATE: join(folder, 'fake.json') } : env;
+    const childEnv = mock ? { ...env, H724_FAKE_ACCOUNT: request.account, H724_FAKE_PROFILE: request.profile, H724_FAKE_STATE: join(folder, 'fake.json'), ...(final ? { H724_FAKE_REQUEST: JSON.stringify(request) } : {}) } : env;
     options = { ...options, env: childEnv };
-    session = await openSession({ script, node, app, files, folder, env: childEnv });
+    session = await openSession({ script, node, app, files, folder, env: childEnv, tools: final ? ['fill', 'navigate', 'scroll', 'set_checked', 'verify', 'wait_for'] : [] });
     const known = done => keepLedger(folder, { done, directory, job, profile: request.profile, pid: session.pid, lease, env: childEnv, ledger });
     ledger.save = () => known(false);
     known(false);
@@ -67,8 +73,8 @@ export async function runJob(options, job, signal) {
       watcher = spawn(process.execPath, [SELF, 'guard', folder], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
       watcher.on('error', () => {}); watcher.stdin.on('error', () => {}); watcher.unref();
     }
-    await preview({ request, call: session.call, report, ledger, halted, time, foreground: options.foreground, approval(scope, ms) {
-      say(`\nJob ${job}\nInstagram account ${scope.account} in Chrome profile ${scope.profile}, preview only.`);
+    await (final ? finalScreen : preview)({ request, adapter, call: session.call, report, ledger, halted, time, foreground: options.foreground, approval(scope, ms) {
+      say(`\nJob ${job}\n${final ? request.platform : 'Instagram'} account ${scope.account} in Chrome profile ${scope.profile}, preview only.`);
       // A real-looking command for a fictional request would only confuse the owner.
       say(mock ? 'Mock: the approval comes by itself.\n' : `Approve within ${Math.round(ms / 60_000)} minutes in another Terminal window, or press Ctrl+C here:\n\n  ${approvalCommand(scope)}\n`);
       options.onApproval?.(scope);
@@ -144,8 +150,8 @@ async function main(argv) {
 
   let options;
   if (mode === 'mock') {
-    const { SCENARIOS } = await import('./fake-instagram.mjs');
-    if (!Object.hasOwn(SCENARIOS, values.scenario)) throw new Error('Unknown scenario. See mock --list.');
+    const { SCENARIOS } = await import('./fake-instagram.mjs'), { FINAL_SCENARIOS } = await import('./fake-sites.mjs');
+    if (![SCENARIOS, FINAL_SCENARIOS].some(list => Object.hasOwn(list, values.scenario))) throw new Error('Unknown scenario. See mock --list.');
     options = { directory: values.dir, mock: true, script: FAKE, app: '-', node: process.execPath, lease: [process.execPath, FAKE, 'upload-lease', 'status'], env: { H724_FAKE_SCENARIO: values.scenario },
       time: { settle: pace, polls: 6, approval: pace * 4, tab: pace * 20, tabPoll: pace, look: values.look ? seconds * 1000 : pace * 8 } };
     say(`Mock bridge (${values.scenario}). Nothing here reaches Harness, Chrome or Instagram.`);

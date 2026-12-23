@@ -10,7 +10,7 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute, join, resolve } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
-import { cloudAccount, cloudChannels, cloudLink, seal } from '../../services/harness724/cloud';
+import { cloudAccount, cloudChannels, cloudLink, cloudTarget, seal } from '../../services/harness724/cloud';
 import type { CloudLink } from '../../services/harness724/cloud';
 import { checkStaged, choices, onLoopback, prepare, preview, testComposer } from '../../services/harness724/composer';
 import { discover, socialSites } from '../../services/harness724/discovery';
@@ -19,6 +19,8 @@ import { handoffs, privateFolder, publicHandoff, siteAccepts, sites } from '../.
 import { inventory } from '../../services/harness724/inventory';
 import { withLocalHarness, withMacHarness, accounts } from '../../services/harness724/mcp';
 import { previewFiles, previews, stagePreview } from '../../services/harness724/preview130';
+import { finalPosts, finalTargets, schedule } from '../../services/harness724/schedule';
+import type { FinalPost } from '../../services/harness724/schedule';
 import { keyFor, ledger, profiles, publicRun } from '../../services/harness724/workflow';
 import type { Asset, Mcp } from '../../services/harness724/workflow';
 
@@ -57,14 +59,15 @@ function refused(error: unknown): HttpException {
   const message = error instanceof Error ? error.message : '';
   if (message === 'DRAFT_ALREADY_RESERVED') return new ConflictException('Draft already reserved for review');
   if (message === 'RESET_REFUSED') return new ConflictException('This outcome cannot be reset');
-  if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT', 'FILE_NOT_STAGED', 'FILE_DIFFERENT', 'UPLOAD_UNSUPPORTED', 'ONE_FILE'].includes(message)) {
+  if (['MEDIA_INVALID', 'MEDIA_SIZE', 'MEDIA_CHECKSUM', 'MEDIA_LIMIT', 'FILE_NOT_STAGED', 'FILE_DIFFERENT', 'UPLOAD_UNSUPPORTED', 'ONE_FILE',
+    'POST_INVALID', 'TEXT_TOO_LONG', 'TITLE_REQUIRED', 'AUDIENCE_REQUIRED', 'MEDIA_REQUIRED', 'MEDIA_UNSUPPORTED', 'TIME_INVALID'].includes(message)) {
     return new BadRequestException(message);
   }
   if (['PROFILE_NOT_LISTED', 'BRAND_INVALID'].includes(message)) return new BadRequestException(message);
   if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN', 'PREVIEW_UNKNOWN'].includes(message)) return new NotFoundException(message);
   if (['REFRESH_RUNNING', 'ALIAS_IN_USE', 'TARGET_STALE', 'TARGET_HAS_BRAND', 'AMBIGUOUS_TARGET', 'TARGET_UNCONFIRMED',
     'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH', 'CHANNEL_UNPROVEN', 'TARGET_CHANGED', 'PREPARATION_OPEN',
-    'UPLOAD_RUNNING', 'BRIDGE_NOT_RUNNING', 'BRIDGE_MODE'].includes(message)) return new ConflictException(message);
+    'UPLOAD_RUNNING', 'BRIDGE_NOT_RUNNING', 'BRIDGE_MODE', 'BATCH_DIFFERENT', 'SCHEDULE_FULL', 'CANCEL_REFUSED'].includes(message)) return new ConflictException(message);
   return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
@@ -138,7 +141,19 @@ export class Harness724Controller {
         inBetweenSteps: false, refreshNeeded: false, providerIdentifier: { in: cloudProviders } },
       select: { id: true, name: true, profile: true },
     });
-    return { mode: 'cloud', ...(process.env.PZ724_DELIVERY==='preview' ? {delivery:true} : {}), drafts: [] as never[], pilotEnabled: false, profiles: [] as never[], test: Boolean(test), channels: cloudChannels(link, rows) };
+    return { mode: 'cloud', ...(process.env.PZ724_DELIVERY==='preview' ? { delivery: true, targets: await this.finalOptions(org, link) } : {}), drafts: [] as never[], pilotEnabled: false, profiles: [] as never[], test: Boolean(test), channels: cloudChannels(link, rows) };
+  }
+
+  // The targets of the panel: every platform once, with the listed channels that can be proven there.
+  private async finalOptions(org: string, link: CloudLink) {
+    const rows = await this.db.integration.findMany({
+      where: { id: { in: link.channels.map(item => item.integration) }, organizationId: org, disabled: false, deletedAt: null, inBetweenSteps: false, refreshNeeded: false },
+      select: { id: true, name: true, profile: true, internalId: true, providerIdentifier: true },
+    });
+    return [...finalTargets].map(([platform, { providers, ...rules }]) => ({ platform, ...rules, channels: rows.filter(row => providers.includes(row.providerIdentifier)).flatMap(row => {
+      const found = cloudTarget(link, platform, row);
+      return found ? [{ id: row.id, name: row.name, ...found }] : [];
+    }) }));
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -315,7 +330,7 @@ export class Harness724Controller {
   private ticking=false
   onModuleInit(){
     if(process.env.PZ724_DELIVERY==='preview'&&process.env.POSTIZ_HARNESS724_MODE==='cloud'){
-      this.timer724=setInterval(()=>{void this.tick724().catch(()=>console.error('724 delivery paused'))},5000)
+      this.timer724=setInterval(()=>{void this.tick724().catch(()=>console.error('724 delivery paused'))},2000)
       this.timer724.unref()
     }
   }
@@ -331,7 +346,13 @@ export class Harness724Controller {
     if(this.ticking)return
     this.ticking=true
     try{
-      const q=deliveryQueue(process.env.POSTIZ_HARNESS724_HANDOFF||'')
+      const directory=process.env.POSTIZ_HARNESS724_HANDOFF||''
+      if(isAbsolute(directory)){
+        // One preview is open at a time, so the older queue waits while one of these runs.
+        const store=schedule(directory,Boolean(testComposer()))
+        try{await this.finalStep(store);if(store.busy())return}finally{store.close()}
+      }
+      const q=deliveryQueue(directory)
       try{await q.step(async job=>this.prepare724(job),async(job,ref)=>{
         const scope=await this.checkedScope(job.org,job.user)
         const status=await this.withStore(this.previewScope(scope).open,store=>store.status(job.org,job.user,ref))
@@ -370,6 +391,79 @@ export class Harness724Controller {
     const result=await this.runPreview(scope,{integrationId:job.channel,profile:target.profile,target:'handle:'+target.account,files})
     return result.id
   }
+  // Posts for the last screen before publishing, now or at a time. They stay in a store of their own: no Postiz post, queue or
+  // workflow is written, and the bridge that shows them cannot publish.
+  private async finalScope(req: Session) {
+    if (process.env.PZ724_DELIVERY !== 'preview' || process.env.POSTIZ_HARNESS724_MODE !== 'cloud') throw new NotFoundException();
+    const scope = await this.cloudScope(req);
+    return { ...scope, open: () => schedule(scope.directory, Boolean(scope.test)) };
+  }
+
+  @Get('final724')
+  @Header('Cache-Control', 'no-store')
+  async finalStatus(@Req() req: Session) {
+    const { org, user, open } = await this.finalScope(req);
+    return this.withStore(open, store => store.list(org, user));
+  }
+
+  @Post('final724')
+  async finalPlan(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.finalScope(req);
+    const { org, user, link, open } = scope;
+    const { batch, at, posts } = (body ?? {}) as Record<string, unknown>;
+    if (Object.keys(body ?? {}).sort().join() !== 'at,batch,posts' || typeof batch !== 'string' || !/^[0-9a-f-]{36}$/.test(batch) ||
+      (at !== null && (typeof at !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(at) || !Number.isFinite(Date.parse(at))))) throw new BadRequestException('POST_INVALID');
+    return this.withStore(open, async store => {
+      const chosen = finalPosts(posts);
+      for (const post of chosen) await this.finalChannel(org, link, post);
+      // Without a time a batch is due at once. Its id then stands for the press, so a repeated press finds it again.
+      const known = store.list(org, user).find(item => item.batch === batch);
+      await store.add(org, user, batch, at === null ? known?.due ?? Date.now() : Date.parse(at as string), chosen, this.previewScope(scope).staged);
+      return store.list(org, user).filter(item => item.batch === batch);
+    });
+  }
+
+  @Post('final724/cancel')
+  async finalCancel(@Req() req: Session, @Body() body: unknown) {
+    const scope = await this.finalScope(req);
+    const { org, user, open } = scope;
+    const { id } = (body ?? {}) as { id?: unknown };
+    if (typeof id !== 'string') throw new BadRequestException('POST_INVALID');
+    return this.withStore(open, async store => {
+      const ref = store.cancel(org, user, id);
+      if (ref) await this.withStore(this.previewScope(scope).open, runs => runs.cancel(org, user, ref));
+      return store.list(org, user);
+    });
+  }
+
+  // Read again when the job starts: a channel can be removed, renamed or taken off the list while a post waits.
+  private async finalChannel(org: string, link: CloudLink, post: FinalPost) {
+    const row = await this.db.integration.findFirst({
+      where: { id: post.integration, organizationId: org, disabled: false, deletedAt: null, inBetweenSteps: false, refreshNeeded: false, providerIdentifier: { in: finalTargets.get(post.platform)!.providers } },
+      select: { id: true, name: true, profile: true, internalId: true },
+    });
+    if (!row) throw new NotFoundException('CHANNEL_UNKNOWN');
+    const found = cloudTarget(link, post.platform, row);
+    if (!found || found.profile !== post.profile || found.target !== post.target) throw new ConflictException('TARGET_UNCONFIRMED');
+    return { account: found.account, label: row.name.slice(0, 100) };
+  }
+
+  private async finalStep(store: ReturnType<typeof schedule>) {
+    await store.step(async (post, { org, operator }) => {
+      const scope = await this.checkedScope(org, operator);
+      const { account, label } = await this.finalChannel(org, scope.link, post);
+      const { staged, open } = this.previewScope(scope);
+      return this.withStore(open, async runs => {
+        for (const file of post.files) {
+          const bytes = await store.bytes(file);
+          await stagePreview(staged, file, (async function* () { yield bytes; })());
+        }
+        return (await runs.start({ org, operator, integration: post.integration, platform: post.platform, profile: post.profile, account, files: post.files,
+          post: { text: post.text, title: post.title, label, kids: post.kids } }, staged)).id;
+      });
+    }, async ({ org, operator }, ref) => this.withStore(this.previewScope(await this.checkedScope(org, operator)).open, runs => runs.status(org, operator, ref)));
+  }
+
   @Post('preview130')
   async startPreview(@Req() req: Session, @Body() body: unknown) {
     const scope = await this.previewAccess(req);

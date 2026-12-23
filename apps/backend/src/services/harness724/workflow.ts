@@ -18,7 +18,7 @@ type Run = {
 type Statement = {
   run(...args: (string | number)[]): { changes: number | bigint };
   get(...args: string[]): unknown;
-  all(...args: string[]): unknown[];
+  all(...args: (string | number)[]): unknown[];
 };
 type Database = { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
 

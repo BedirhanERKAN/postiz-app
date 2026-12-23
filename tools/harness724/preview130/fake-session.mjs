@@ -5,9 +5,11 @@ import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } f
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fakeInstagram } from './fake-instagram.mjs';
+import { fakeSite } from './fake-sites.mjs';
 
-const { H724_FAKE_STATE: state, H724_FAKE_SCENARIO: scenario, H724_FAKE_ACCOUNT: account, H724_FAKE_PROFILE: profile, H724_FAKE_LOG: log, H724_FAKE_FRONT: front } = process.env;
+const { H724_FAKE_STATE: state, H724_FAKE_SCENARIO: scenario, H724_FAKE_ACCOUNT: account, H724_FAKE_PROFILE: profile, H724_FAKE_LOG: log, H724_FAKE_FRONT: front, H724_FAKE_REQUEST: request } = process.env;
 const [mode, folder] = process.argv.slice(2);
+const fictional = request ? options => fakeSite({ ...options, request: JSON.parse(request) }) : fakeInstagram;
 const store = {
   read: () => existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')) : null,
   front: () => front && existsSync(front) ? Number(readFileSync(front, 'utf8')) : null,
@@ -16,13 +18,13 @@ const store = {
 const line = value => JSON.stringify(value) + '\n';
 
 if (mode === 'upload-lease') {
-  const fake = fakeInstagram({ scenario, account, profile, store }), now = store.read();
+  const fake = fictional({ scenario, account, profile, store }), now = store.read();
   // Harness ends a permission when the connection that holds it closes.
   if (now?.scope && now.scope.requestId !== 'another-request' && scenario !== 'permission-stuck') { try { process.kill(now.holder, 0); } catch { store.write({ state: 'none', last: { reason: 'holder_gone' } }); } }
   process.stdout.write(line(fake.status()));
 } else {
   const note = value => { if (log) appendFileSync(log, line(value)); };
-  const fake = fakeInstagram({ scenario, account, profile, store, log: note, die: () => process.kill(process.pid, 'SIGKILL') });
+  const fake = fictional({ scenario, account, profile, store, log: note, die: () => process.kill(process.pid, 'SIGKILL') });
   createServer({ allowHalfOpen: true }, socket => {
     let text = ''; socket.on('error', () => {});
     socket.on('data', async chunk => {

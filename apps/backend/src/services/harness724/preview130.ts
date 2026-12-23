@@ -11,15 +11,18 @@ import { digest, openDatabase, rehearsalLimits } from './workflow';
 
 export type PreviewResult = {
   status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
-  reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string;
+  reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string; finalShown?: boolean; draft?: string;
 };
 // Colours that the owner's own page saw in the chosen clip. Harness has to see each of them in the playing preview.
 type PreviewFile = Choice & { colors?: string[] };
-export type PreviewJob = { org: string; operator: string; integration: string; platform: string; profile: string; account: string; files: PreviewFile[] };
+export type PreviewJob = { org: string; operator: string; integration: string; platform: string; profile: string; account: string; files: PreviewFile[];
+  // With a post the bridge goes up to the last screen before publishing, see tools/harness724/preview130/final.mjs.
+  post?: { text: string; title: string; label: string; kids: boolean | null } };
 type Run = { id: string; files: string; at: string; open: number | null; result: string };
 type Status = {
   version: unknown; job: unknown; mock: unknown; updatedAt: unknown; state: string; until: unknown; outcome: unknown; reason: unknown;
   files: { name: string; type: string; attached: string; preview: string; playback: unknown; playbackReason: unknown; discarded: string }[];
+  final?: { text: string; screen: string; draft: string };
   cleanup: { tabs: string; lease: string };
 };
 
@@ -34,7 +37,7 @@ const requestMs = 10 * 60 * 1000 + 15 * 1000;
 const quietMs = 20 * 1000;
 const lostMs = 2 * 60 * 1000;
 const waiting = ['STARTING', 'CHECKING_ACCOUNT', 'AWAITING_APPROVAL'];
-const working = ['OPENING', 'ATTACHING', 'AWAITING_TAB', 'SHOWING', 'DISCARDING', 'CLEANING'];
+const working = ['OPENING', 'ATTACHING', 'WRITING', 'AWAITING_TAB', 'SHOWING', 'DISCARDING', 'CLEANING'];
 
 // The rule of browser_preview_video: two to four colours, each pair clearly different.
 function distinct(colors: unknown) {
@@ -71,7 +74,7 @@ export async function stagePreview(folder: string, expected: Choice, chunks: Asy
 const openOwn = (path: string) => open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
 // Measures a file again and returns those bytes. Without a recent transfer it must be the owner's own staged copy.
-async function measured(folder: string, file: Choice) {
+export async function measured(folder: string, file: Choice) {
   const source = await openOwn(join(folder, mediaName(file))).catch(() => undefined);
   let bytes: Buffer | undefined;
   try {
@@ -114,7 +117,7 @@ const age = (value: unknown, now: number) => typeof value === 'string' && Number
 
 // Reads what the bridge reports as the panel's five states. VERIFIED needs every proof. Whatever is
 // missing, unknown or contradictory ends as FAILED, and REFUSED only stands if no file was given to a page.
-export function previewResult(value: Record<string, unknown> | null, id: string, sent: PreviewFile[], test: boolean, now: number): PreviewResult {
+export function previewResult(value: Record<string, unknown> | null, id: string, sent: PreviewFile[], test: boolean, now: number, last = false): PreviewResult {
   const status = value as unknown as Status | null;
   const { files, cleanup } = status ?? {} as Status;
   // The bridge names no files while it reads a request, or when it refused to use one. Anywhere else an empty list proves nothing.
@@ -122,10 +125,11 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
   const known = status?.version === 1 && status.job === id && status.mock === test && age(status.updatedAt, now) < Infinity &&
     [...waiting, ...working, 'DONE'].includes(status.state) && typeof cleanup?.tabs === 'string' && typeof cleanup.lease === 'string' &&
     Array.isArray(files) && (files.length === sent.length || (unread && !files.length)) && files.every((file, index) => file?.name === sent[index].name &&
-      file.type === sent[index].type && ['NO', 'YES', 'UNCERTAIN'].includes(file.attached));
+      file.type === sent[index].type && ['NO', 'YES', 'UNCERTAIN'].includes(file.attached)) &&
+    (!last || ['NO', 'YES', 'UNCERTAIN'].includes(String(status.final?.text)));
   if (!known) return { status: 'FAILED', reason: 'STATUS_INVALID' };
 
-  const untouched = files.every(file => file.attached === 'NO');
+  const untouched = files.every(file => file.attached === 'NO') && (!last || status.final!.text === 'NO');
   if (status.state !== 'DONE') {
     const quiet = age(status.updatedAt, now);
     if (quiet > lostMs) return { status: 'FAILED', reason: 'BRIDGE_STOPPED' };
@@ -143,16 +147,22 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
   for (const [index, file] of files.entries()) {
     const shown = file.attached === 'YES' && file.preview === 'SHOWN';
     const video = file.type === 'video/mp4';
-    if (video) proof.videoVerified = shown && file.playback === 'PROVEN';
+    if (last) { /* The last screen is the proof. Whether a clip plays is not looked at there. */ }
+    else if (video) proof.videoVerified = shown && file.playback === 'PROVEN';
     else proof.imageVerified = shown;
     if (!shown) problems.push('PREVIEW_UNVERIFIED');
-    else if (video && !proof.videoVerified) {
+    else if (video && !last && !proof.videoVerified) {
       problems.push(file.playbackReason === 'tab_hidden' ? 'VIDEO_NOT_SHOWN' : sent[index].colors ? 'PLAYBACK_NOT_PROVEN' : 'VIDEO_COLORS_UNKNOWN');
     }
     if (!['CONFIRMED', 'TAB_CLOSED'].includes(file.discarded)) problems.push('DISCARD_UNVERIFIED');
   }
+  if (last) {
+    proof.finalShown = status.final!.screen === 'SHOWN';
+    proof.draft = status.final!.draft === 'NONE' ? 'NONE' : 'POSSIBLE';
+    if (!proof.finalShown) problems.push('FINAL_UNVERIFIED');
+  }
   if (cleanup.tabs !== 'CLOSED') problems.push('TAB_LEFT_OPEN');
-  if (cleanup.lease !== 'ENDED') problems.push('LEASE_END_UNVERIFIED');
+  if (cleanup.lease !== 'ENDED' && !(last && cleanup.lease === 'NOT_REQUESTED')) problems.push('LEASE_END_UNVERIFIED');
   // A permission that may still be open matters whatever else happened.
   if (!['NOT_REQUESTED', 'ENDED'].includes(cleanup.lease)) {
     proof.notice = 'The upload permission may still be open. Run “browser-assistants upload-lease revoke” on this Mac.';
@@ -182,8 +192,8 @@ export function previews(file: string, directory: string, test: boolean, now = (
   `);
   const get = (id: string) => db.prepare('SELECT * FROM preview130_runs WHERE id = ?').get(id) as Run;
   const visible = ({ id, result }: Run) => {
-    const { status, reason, imageVerified, videoVerified, notice } = JSON.parse(result) as PreviewResult;
-    return { id, status, reason, imageVerified, videoVerified, notice: [test && 'Test run without Chrome.', notice].filter(Boolean).join(' ') || undefined };
+    const { status, reason, imageVerified, videoVerified, notice, finalShown, draft } = JSON.parse(result) as PreviewResult;
+    return { id, status, reason, imageVerified, videoVerified, finalShown, draft, notice: [test && 'Test run without Chrome.', notice].filter(Boolean).join(' ') || undefined };
   };
   // A final result never changes again.
   const save = (id: string, result: PreviewResult) => {
@@ -202,7 +212,10 @@ export function previews(file: string, directory: string, test: boolean, now = (
     const folder = join(directory, run.id);
     const value = await readShared(join(folder, 'status.json'));
     let result: PreviewResult;
-    if (value !== undefined) result = previewResult(value, run.id, JSON.parse(run.files) as PreviewFile[], test, now());
+    if (value !== undefined) {
+      const { files, last } = JSON.parse(run.files) as { files: PreviewFile[]; last: true };
+      result = last ? previewResult(value, run.id, files, test, now(), last) : previewResult(value, run.id, JSON.parse(run.files) as PreviewFile[], test, now());
+    }
     else if (age(run.at, now()) > requestMs) result = { status: 'REFUSED', reason: 'REQUEST_EXPIRED' };
     else result = { status: 'WAITING', notice: (await bridge()).running ? undefined : 'Start the preview bridge on this Mac.' };
     // On a server only the link renews bridge.json. If that is silent too, the connection is what broke. If not, it was the bridge.
@@ -221,7 +234,13 @@ export function previews(file: string, directory: string, test: boolean, now = (
       if (!run) throw new Error('PREVIEW_UNKNOWN');
       return visible(await refresh(run));
     },
-    async start({ org, operator, integration, platform, profile, account, files }: PreviewJob, staged: string) {
+    // Asks the bridge to stop, discard and close. The next status says what came of it.
+    async cancel(org: string, operator: string, id: string) {
+      const run = db.prepare('SELECT * FROM preview130_runs WHERE id = ? AND org = ? AND operator = ?').get(id, org, operator) as Run | undefined;
+      if (!run) throw new Error('PREVIEW_UNKNOWN');
+      if (run.open) await writeFile(join(directory, id, 'cancel'), '', { mode: 0o600 });
+    },
+    async start({ org, operator, integration, platform, profile, account, files, post }: PreviewJob, staged: string) {
       const { running, mock } = await bridge();
       if (!running) throw new Error('BRIDGE_NOT_RUNNING');
       // The test composer's fictional accounts only ever meet a mock bridge, and real ones never do.
@@ -234,7 +253,7 @@ export function previews(file: string, directory: string, test: boolean, now = (
       const id = randomUUID();
       const at = new Date(now()).toISOString();
       const { changes } = db.prepare('INSERT OR IGNORE INTO preview130_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
-        .run(id, org, operator, integration, platform, profile, account, JSON.stringify(files), at, JSON.stringify({ status: 'WAITING' }));
+        .run(id, org, operator, integration, platform, profile, account, JSON.stringify(post ? { files, last: true } : files), at, JSON.stringify({ status: 'WAITING' }));
       if (!changes) throw new Error('PREPARATION_OPEN');
       const folder = join(directory, id);
       try {
@@ -246,7 +265,7 @@ export function previews(file: string, directory: string, test: boolean, now = (
           await rename(join(staged, mediaName(item)), path).catch(() => writeFile(path, media[index], { mode: 0o600, flag: 'wx' }));
         }
         const request = join(folder, 'request.json');
-        const value = { version: 1, job: id, createdAt: at, platform, profile, account, files };
+        const value = { version: post ? 2 : 1, job: id, createdAt: at, platform, profile, account, files, ...post };
         if (sealed) await writeFile(join(folder, 'sealed.json'), sealed({ org, operator, integration }, value), { mode: 0o600, flag: 'wx' });
         await writeFile(request + '.tmp', JSON.stringify(value), { mode: 0o600, flag: 'wx' });
         // The bridge looks for this name only, so it never sees half a job.

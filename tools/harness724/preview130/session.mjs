@@ -37,13 +37,14 @@ function ask(path, message, ms) {
 }
 
 // Also used by the guard, which only knows the folder and the process id.
-export function attach(folder, pid) {
+// `extra` names tools that only the fictional session has.
+export function attach(folder, pid, extra = []) {
   const control = join(folder, 'control');
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   return {
     folder, pid,
     async call(tool, args) {
-      if (!TOOLS.includes(tool)) throw failure('TOOL_NOT_ALLOWED');
+      if (![...TOOLS, ...extra].includes(tool)) throw failure('TOOL_NOT_ALLOWED');
       const answer = await ask(control, { tool, args }, 80_000);
       if (!answer || typeof answer !== 'object') throw failure('HARNESS_ERROR');
       // Harness messages can quote page or profile data, so only the code is kept.
@@ -62,7 +63,7 @@ export function attach(folder, pid) {
 
 export const privateFolder = () => mkdtempSync(join(realpathSync(tmpdir()), 'h724p-'));
 
-export async function openSession({ script, node, app, files, folder, env }) {
+export async function openSession({ script, node, app, files, folder, env, tools }) {
   // Its own process group: Ctrl+C reaches the bridge alone, which still has to discard and clean up.
   const child = spawn(node, [script, 'serve', folder, files, app], { cwd: dirname(folder), detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: childEnv(env) });
   await new Promise((resolve, reject) => {
@@ -73,7 +74,7 @@ export async function openSession({ script, node, app, files, folder, env }) {
     child.once('error', failed); child.once('exit', failed);
   });
   child.unref(); child.stdout.unref();
-  return attach(folder, child.pid);
+  return attach(folder, child.pid, tools);
 }
 
 // Asks the gateway a second time over its own command, after the session is gone. Needs no password.

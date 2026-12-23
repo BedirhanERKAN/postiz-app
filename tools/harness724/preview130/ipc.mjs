@@ -15,6 +15,10 @@ const ACCOUNT = /^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/;
 const TYPES = { 'image/png': /^[A-Za-z0-9][A-Za-z0-9_-]*\.png$/, 'video/mp4': /^[A-Za-z0-9][A-Za-z0-9_-]*\.mp4$/ };
 const FILE_KEYS = ['name', 'type', 'size', 'sha256'];
 const REQUEST_KEYS = ['version', 'job', 'createdAt', 'platform', 'profile', 'account', 'files'];
+// Version 2 adds the text of one post and goes up to the last screen. See final.mjs.
+export const PLATFORMS = ['instagram', 'facebook', 'linkedin', 'x', 'youtube', 'tiktok'];
+const TARGET = /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_-])?$/;
+const written = (value, bytes) => typeof value === 'string' && Buffer.byteLength(value) <= bytes && !/[\0-\x08\x0b-\x1f\x7f]/.test(value);
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const bad = code => new Error(code);
@@ -27,14 +31,16 @@ const colorsOk = list => Array.isArray(list) && list.length >= 2 && list.length 
   list.every((a, i) => list.slice(i + 1).every(b => rgb(a).some((value, c) => Math.abs(value - rgb(b)[c]) > 80)));
 
 export function checkRequest(value, job, now = Date.now()) {
-  const invalid = bad('REQUEST_INVALID');
-  if (!only(value, REQUEST_KEYS) || value.version !== VERSION || value.job !== job || !JOB.test(job) || value.platform !== 'instagram') throw invalid;
+  const invalid = bad('REQUEST_INVALID'), final = value?.version === 2;
+  if (!only(value, final ? [...REQUEST_KEYS, 'text', 'title', 'label', 'kids'] : REQUEST_KEYS) || (!final && value.version !== VERSION) || value.job !== job || !JOB.test(job) ||
+    !(final ? PLATFORMS : ['instagram']).includes(value.platform)) throw invalid;
   const { profile, account, files, createdAt } = value;
   if (typeof profile !== 'string' || !profile || profile.length > 60 || profile !== profile.trim() || /[\p{Cc}\p{Cf}]/u.test(profile)) throw invalid;
-  if (typeof account !== 'string' || !ACCOUNT.test(account)) throw invalid;
+  if (typeof account !== 'string' || !(final ? TARGET : ACCOUNT).test(account)) throw invalid;
+  if (final && (!written(value.text, 12_000) || !written(value.title, 400) || !written(value.label, 400) || ![true, false, null].includes(value.kids) || !(value.text.trim() || files?.length))) throw invalid;
   const created = typeof createdAt === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(createdAt) ? Date.parse(createdAt) : NaN;
   if (!Number.isFinite(created) || created > now + 60_000) throw invalid;
-  if (!Array.isArray(files) || files.length < 1 || files.length > 2 || files.some(file => !only(file, FILE_KEYS, ['colors']) ||
+  if (!Array.isArray(files) || files.length < (final ? 0 : 1) || files.length > (final ? 1 : 2) || files.some(file => !only(file, FILE_KEYS, ['colors']) ||
     typeof file.name !== 'string' || file.name.length > 100 || !Object.hasOwn(TYPES, file.type) || !TYPES[file.type].test(file.name) ||
     !Number.isSafeInteger(file.size) || file.size < 8 || typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256) ||
     (Object.hasOwn(file, 'colors') && (file.type !== 'video/mp4' || !colorsOk(file.colors))))) throw invalid;
@@ -128,9 +134,10 @@ export async function waitingJobs(directory) {
   return jobs.sort((a, b) => a.at - b.at).map(item => item.job);
 }
 
-export const firstStatus = (job, files, mock) => ({ version: VERSION, job, seq: 1, mock, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+export const firstStatus = (job, files, mock, final = false) => ({ version: VERSION, job, seq: 1, mock, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   state: 'STARTING', file: null, until: null, outcome: null, reason: null,
   files: files.map(({ name, type }) => ({ name, type, attached: 'NO', preview: 'NOT_SEEN', notice: null, playback: null, playbackReason: null, discarded: 'NO' })),
+  ...(final ? { final: { text: 'NO', screen: 'NOT_SEEN', draft: 'NONE' } } : {}),
   cleanup: { tabs: 'NONE', lease: 'NOT_REQUESTED' } });
 
 // The exclusive claim file makes sure that a job never runs twice, also after a crash.

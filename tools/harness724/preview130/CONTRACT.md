@@ -211,3 +211,25 @@ private copy. jsdom stands in for Chrome, playback is simulated and the test use
 - Panel backend and bridge must run as the same Mac user on the same Mac. Other processes of that user
   can write jobs too, but every job still needs the owner's approval in Terminal.
 - PNG and MP4 only, one of each, together 5 MiB. Instagram only.
+
+## Version 2: the last screen before publishing
+
+Shows one filled-in post on the last screen of Instagram, Facebook, LinkedIn, X, YouTube or TikTok and closes it again. **Offline only so far:** outside
+`mock` the bridge refuses every such job with `FINAL_NOT_PERMITTED` before a session is started, because the reviewed 1.3.0 preview session may neither type nor press
+Next, and gives leases for Instagram alone. Nothing here widens that permission. Version 1 is unchanged.
+
+`request.json` has `version: 2`, one of the six platforms, at most one file and four more required fields: `text`, `title` (YouTube, else `""`), `label` (the
+channel's name in Postiz) and `kids` (YouTube's declaration, else `null`). `status.json` gets `final`: `text` (`NO`, `YES`, `UNCERTAIN`), `screen` (`NOT_SEEN`,
+`SHOWN`) and `draft` (`NONE`, `POSSIBLE`: the site may keep an automatic draft). The state `WRITING` is new. The text never comes back in a status.
+
+- `adapters.mjs` maps each platform to the `prepare(driver, input)` of a team in `../platforms/`. A platform without one ends as `ADAPTER_REQUIRED`.
+- `final.mjs` is the driver and holds the **publish lock**. It refuses names that publish, schedule or save (`PUBLISH_LOCKED`), presses only what it saw in the last
+  snapshot of the job's own tab, opens only the adapter's sites, writes only the text of the request and gives each file once. Keys, scripts and coordinates do not exist there.
+  One refused press ends the job, whatever the adapter reports. The lock reads accessible names in Turkish and English, so another language needs its own words first.
+- An adapter's `READY` is not enough: the driver looks for the publishing button and the text itself.
+- `mock` runs the real adapters against the fictional sites of the teams. That proves the way there, not the real sites.
+
+On the server `POST /harness724/final724` plans up to six targets for now or a time (30 days ahead at most). The jobs are in `final724/jobs.sqlite` in the hand-off folder, or in
+`final724.test` while the test composer is set, and never in Postiz's posts, queue or workflows. A job starts at most once. It waits while the Mac is away, expires 15 minutes after its
+time, and an unclear start becomes `REVIEW`. While `PZ724_DELIVERY` is set, `PostsService` refuses to queue any post, also from the public API, agents and autopost.
+In `cloud.json` and `link.json` a channel for another platform needs `"platform"`, with the handle (X, TikTok) or Postiz's own id (Facebook, LinkedIn, YouTube) as `account`.

@@ -41,7 +41,7 @@ type Channel = {
 // What a preview needs to know about an account. In cloud mode an entry belongs to one channel of the owner's list.
 type PreviewTarget = Pick<Target, 'key' | 'profile' | 'platform' | 'label' | 'handle' | 'target' | 'last' | 'state'> & { channel?: string };
 export type CloudChannel = { id: string; name: string; profile: string; account: string; target: string };
-type Media = { name: string; type: string; size: number; sha256: string; colors?: string[]; bytes: Blob };
+export type Media = { name: string; type: string; size: number; sha256: string; colors?: string[]; bytes: Blob };
 type ChannelRun = {
   id: string; status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
   reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string;
@@ -372,7 +372,7 @@ async function clipColors(clip: Blob): Promise<string[] | undefined> {
 
 // Reads the bytes once. The thumbnail, the digest and the transfer all use this copy.
 // Harness takes plain file names only, so any other name is replaced by a plain one.
-async function readMedia(file: File, others: Media[]): Promise<Media> {
+export async function readMedia(file: File, others: Media[]): Promise<Media> {
   if (others.reduce((sum, item) => sum + item.size, file.size) > maxBytes) throw new Error(file.name + ' was not added. All files together can have 5 MB.');
   const bytes = await file.arrayBuffer().catch(() => { throw new Error(file.name + ' could not be read. Choose it again.'); });
   const head = String.fromCharCode(...new Uint8Array(bytes.slice(0, 8)));
@@ -397,7 +397,7 @@ const useChannelRun = (id?: string) => {
     refreshInterval: run => isOpen(run) ? 1000 : 0 });
 };
 
-const LocalPreview: FC<{ item: Media }> = ({ item }) => {
+export const LocalPreview: FC<{ item: Media }> = ({ item }) => {
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -434,13 +434,9 @@ const ChannelRunStatus: FC<{ started: Started; cloud?: boolean; dismiss: () => v
 // One explicit preview for a Postiz channel. There is no way from here to a draft, a schedule or a post.
 type ChannelPreviewProps = { data: { platforms: string[]; targets: PreviewTarget[] }; busy: boolean; profiles: string[];
   act: (label: string, operation: () => Promise<void>) => Promise<void> };
-const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?: boolean; launch?: boolean }> = ({ data, busy, profiles, act, list, cloud, launch }) => {
+const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?: boolean }> = ({ data, busy, profiles, act, list, cloud }) => {
   const request = useFetch();
   const { mutate } = useSWRConfig();
-  const [caption,setCaption]=useState('')
-  const [when,setWhen]=useState('')
-  const [due,setDue]=useState(0)
-  const [ticket,setTicket]=useState('')
   const [channelId, setChannelId] = useState('');
   const [profile, setProfile] = useState('');
   const [key, setKey] = useState('');
@@ -467,7 +463,7 @@ const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?
   const identity = !channel || !target ? '' : target.target === 'id:' + channel.internalId ? 'ID_MATCH'
     : handle(target.handle) && handle(target.handle) === handle(channel.display) ? 'HANDLE_MATCH' : 'UNPROVEN';
   // The tick covers exactly this channel, this read of this target and these files.
-  const stamp = channel && target && identity !== 'UNPROVEN' && media.length ? JSON.stringify([channel.id, target.key, target.last, caption,when,media.map(item => [item.name, item.sha256])]) : '';
+  const stamp = channel && target && identity !== 'UNPROVEN' && media.length ? JSON.stringify([channel.id, target.key, target.last, media.map(item => [item.name, item.sha256])]) : '';
   const checked = Boolean(stamp) && checkedFor === stamp;
   // Going back to the earlier choice needs a new tick.
   if (checkedFor && !checked) setCheckedFor('');
@@ -518,21 +514,8 @@ const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?
     setStarted(entry);
   });
 
-  const fire=()=>{
-    if (!checked || busy || waiting || !channel || !target || (due && ticket!==stamp)) return;
-    setDue(0); setWhen(''); void show(channel.id,target)
-  }
-  useEffect(()=>{
-    if(!due)return
-    if(!checked||ticket!==stamp){setDue(0);return}
-    const timer=setTimeout(()=>{
-      if(Date.now()-due>60000){setDue(0);setProblem('Zaman aşımı. Yeniden onaylayın.');return}
-      fire()
-    },Math.max(0,due-Date.now()))
-    return ()=>clearTimeout(timer)
-  },[due,checked,ticket,stamp,busy,waiting])
   return <>
-    <h3 className="font-semibold">{launch?'Instagram · Yayın kapalı':'Preview a post for a Postiz channel'}</h3>
+    <h3 className="font-semibold">Preview a post for a Postiz channel</h3>
     <p>Shows one image, one video or both in the composer of the real site in your Chrome, checks the preview and discards it. Only Instagram is supported, and you approve each
       preview on {cloud ? 'your' : 'this'} Mac. It never continues, shares, schedules, saves a draft or switches accounts. The site can read the files as soon as they are added.</p>
     <label className="flex flex-col gap-1">Postiz channel
@@ -580,23 +563,8 @@ const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?
       <input type="checkbox" checked={checked} disabled={busy || !stamp} onChange={event => setCheckedFor(event.target.checked ? stamp : '')} />
       I compared the channel, the account and these files
     </label>
-    {launch && <>
-      <label>Açıklama ve etiketler<textarea className={field} value={caption} maxLength={2200} disabled={busy||!!due} onChange={e=>setCaption(e.target.value)} /></label>
-      <small>{caption.length}/2200 · Metin yalnızca panelde önizlenir. Instagram’a aktarılmaz.</small>
-      <pre style={{whiteSpace:'pre-wrap'}}>{caption}</pre>
-      <label>Yerel önizleme zamanı<input type="datetime-local" step="1" value={when} disabled={busy||!!due} onChange={e=>setWhen(e.target.value)} /></label>
-      <small>Sekmeyi açık tutun. Kapatılırsa zamanlama iptal edilir. Yayın kuyruğuna eklenmez.</small>
-      {due ? <div role="status">Bekliyor · {new Date(due).toLocaleString('tr-TR')} <button type="button" onClick={()=>setDue(0)}>İptal</button></div> :
-      <div className="flex gap-3">
-      <button type="button" className={button} disabled={busy||!checked||waiting} onClick={fire}>Şimdi Paylaş · Yalnızca önizle</button>
-      <button type="button" className={button} disabled={busy||!checked||waiting||!when} onClick={()=>{
-       const at=new Date(when).getTime()
-       if(!Number.isFinite(at)||at<=Date.now()||at>Date.now()+86400000){setProblem('Önümüzdeki 24 saat içinde bir zaman seçin.');return}
-       setTicket(stamp);setDue(at)
-      }}>Önizlemeyi zamanla</button></div>}
-    </>}
     {problem && <p role="alert">{problem}</p>}
-    {!launch && <button className={button + ' self-start'} disabled={busy || !checked || waiting} onClick={() => void show(channel!.id, target!)}>Show preview only</button>}
+    <button className={button + ' self-start'} disabled={busy || !checked || waiting} onClick={() => void show(channel!.id, target!)}>Show preview only</button>
     {started && <ChannelRunStatus started={started} cloud={cloud} dismiss={() => {
       sessionStorage.removeItem(startedKey);
       setStarted(undefined);
@@ -610,7 +578,7 @@ const ListedChannelPreview: FC<ChannelPreviewProps> = props => {
 };
 
 // The panel of a server. It knows only the channels that the owner listed there, and loads no other list.
-export const CloudPreviewComponent: FC<{ channels: CloudChannel[]; test: boolean; launch?: boolean }> = ({ channels, test,launch }) => {
+export const CloudPreviewComponent: FC<{ channels: CloudChannel[]; test: boolean }> = ({ channels, test }) => {
   const [step, setStep] = useState('');
   const act = async (label: string, operation: () => Promise<void>) => {
     setStep(label);
@@ -624,7 +592,7 @@ export const CloudPreviewComponent: FC<{ channels: CloudChannel[]; test: boolean
     {test && <p>Test mode. Only a test bridge without Chrome is accepted, and every account is fictional.</p>}
     {!channels.length && <p role="alert">No channel can be previewed. The list on this server, the active Instagram channel and its name must agree.</p>}
     <div role="status">{step}</div>
-    <ChannelPreviewSection data={{ platforms: ['instagram'], targets }} list={list} profiles={[...new Set(channels.map(item => item.profile))]} busy={Boolean(step)} act={act} cloud launch={launch} />
+    <ChannelPreviewSection data={{ platforms: ['instagram'], targets }} list={list} profiles={[...new Set(channels.map(item => item.profile))]} busy={Boolean(step)} act={act} cloud />
   </section>;
 };
 

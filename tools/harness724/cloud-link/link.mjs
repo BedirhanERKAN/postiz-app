@@ -26,7 +26,7 @@ export function checkConfig(value) {
     !text(value.dir, PATH) || !text(value.operator, /^\S+$/) || !text(value.key, /^[A-Za-z0-9+/=]+$/) ||
     !keys(ssh, ['host', 'port', 'user', 'identity', 'knownHosts']) || !text(ssh.host, /^[A-Za-z0-9][A-Za-z0-9.-]*$/) || !text(ssh.user, /^[a-z_][a-z0-9_-]*$/) ||
     !Number.isInteger(ssh.port) || ssh.port < 1 || ssh.port > 65535 || !text(ssh.identity, PATH) || !text(ssh.knownHosts, PATH) ||
-    !Array.isArray(channels) || !channels.length || channels.some(item => !keys(item, ['integration', 'profile', 'account']) || Object.values(item).some(part => !text(part, /^[^\p{Cc}]+$/u)))) refuse('CONFIG_INVALID');
+    !Array.isArray(channels) || !channels.length || channels.some(item => !keys(item, ['integration', 'profile', 'account', ...(item?.platform === undefined ? [] : ['platform'])]) || Object.values(item).some(part => !text(part, /^[^\p{Cc}]+$/u)))) refuse('CONFIG_INVALID');
   try { if (publicKey(value.key).asymmetricKeyType !== 'ed25519') refuse('CONFIG_INVALID'); } catch { refuse('CONFIG_INVALID'); }
   return value;
 }
@@ -56,7 +56,7 @@ export function checkSealed(config, job, sealed, now = Date.now()) {
   if (!(end - Date.parse(request.createdAt) <= 2 * 60_000)) refuse('REQUEST_INVALID');
   if (now > end) refuse('REQUEST_EXPIRED');
   if (payload.operator !== config.operator) refuse('OWNER_MISMATCH');
-  if (!config.channels.some(item => item.integration === payload.integration && item.profile === request.profile && item.account === request.account)) refuse('TARGET_NOT_ALLOWED');
+  if (!config.channels.some(item => item.integration === payload.integration && item.profile === request.profile && item.account === request.account && (item.platform ?? 'instagram') === request.platform)) refuse('TARGET_NOT_ALLOWED');
   return request;
 }
 
@@ -69,6 +69,7 @@ export function outgoing(status) {
     state: word(status.state), file: Number.isInteger(status.file) ? status.file : null, until: time(status.until), outcome: word(status.outcome), reason: code(status.reason),
     files: status.files.map(file => ({ name: file.name, type: file.type, attached: word(file.attached), preview: word(file.preview), notice: word(file.notice),
       playback: word(file.playback), playbackReason: word(file.playbackReason), discarded: word(file.discarded) })),
+    ...(status.final ? { final: { text: word(status.final.text), screen: word(status.final.screen), draft: word(status.final.draft) } } : {}),
     cleanup: { tabs: word(status.cleanup?.tabs), lease: word(status.cleanup?.lease) } };
 }
 
@@ -200,7 +201,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     if (!['check', 'run'].includes(mode) || rest.length) throw new Error('Usage: link.mjs check | run --config <file>');
     const config = await readConfig(values.config);
     await checkDirectory(config.dir);
-    for (const { profile, account } of config.channels) process.stdout.write(`Allowed: @${account} in Chrome profile ${profile}\n`);
+    for (const { profile, account, platform } of config.channels) process.stdout.write(`Allowed: ${platform ? platform + ' ' : ''}@${account} in Chrome profile ${profile}\n`);
     if (mode === 'run') {
       const stop = new AbortController();
       for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => stop.abort());
