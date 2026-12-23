@@ -4,14 +4,14 @@
 //   POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 or 1.4.0 checkout with node_modules> node --test contract.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { prepare, REELS_NOTICE } from './index.mjs';
 import { digest, openSession, pilot } from './pilot.mjs';
 import { fail, fakeSite } from './fake-meta.mjs';
@@ -173,16 +173,6 @@ test('a real session that asked for an upload lease stays preview only and stops
   const result = await prepare({ call, time }, { test: true, platform: 'instagram', kind: 'post', profile: scope.profile, account: scope.account, caption, file: { name: scope.file.name, type: scope.file.type } });
   assert.deepEqual([result.outcome, result.reason, result.attached, result.tab.state], ['REFUSED', 'PREVIEW_ONLY', 'NO', 'CLOSED']);
   assert.ok(!s.seen.includes('upload_file'));
-});
-
-test('the command shows the scope, wants its exact digest and refuses without a rule', { skip }, async t => {
-  const scope = fresh(SCOPES[0]), s = await stage(t, SCOPES[0], { grant: null }), path = join(s.dir, 'scope.json'), script = fileURLToPath(new URL('./pilot.mjs', import.meta.url));
-  writeFileSync(path, JSON.stringify(scope), { mode: 0o600 });
-  const command = (...args) => { try { return execFileSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, ...s.env } }); } catch (error) { return error.stderr; } };
-  assert.match(command('show', path), new RegExp(digest(scope)));
-  assert.match(command('run', path, '--app', app), /^PILOT_NOT_APPROVED/);
-  assert.match(command('run', path, '--app', app, '--approve', digest(scope)), /^UPLOAD_NOT_PERMITTED/);
-  assert.deepEqual(s.seen, []);
 });
 
 test('the Reels notice is the text Browser Assistants knows', { skip }, async () => {

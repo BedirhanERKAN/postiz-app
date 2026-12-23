@@ -10,7 +10,7 @@ Chrome. Not yet tried on a real account. See [Open points](#open-points).
 | File | |
 | --- | --- |
 | `index.mjs` | The adapter, `prepare(driver, input)` |
-| `pilot.mjs` | A real session, the lock for one approved scope and the command for a supervised pilot |
+| `pilot.mjs` | A real session, the lock for one scope, for tests and as a library |
 
 ## Input
 
@@ -63,16 +63,10 @@ adapter with an input made from the scope alone.
 `pageId` and `instagram` are for Facebook. The origin of Instagram is `https://www.instagram.com`. `expires` is at most 10 minutes ahead.
 `approval` is the digest of the whole scope, so a change of any value needs a new approval.
 
-```sh
-node tools/harness724/platforms/meta/pilot.mjs show scope.json                      # opens nothing
-node tools/harness724/platforms/meta/pilot.mjs run scope.json --approve <digest>    # Node 24.2 or later
-```
-
-A scope file runs once: `run` leaves `scope.json.used` beside it. The tab stays open until the owner closes it.
-
-The owner prepares the file and the rule as in `docs/LOCAL-UPLOAD.md` of Browser Assistants: the copy in `uploads/`, a
-`localUploads` entry with this profile, origin and digest, and `traffic: "off"` for the profile. Nothing here writes them.
-**That rule has no end of its own and counts for every local session, so the owner removes it after the pilot.**
+`node tools/harness724/platforms/meta/pilot.mjs show scope.json` prints a scope and its digest. **There is no live command here**
+(`USE_SHARED_BRIDGE`): anyone can read that digest, so repeating it does not prove the owner's approval. A real pilot goes through
+the panel's shared bridge (`tools/harness724/pilot/` and `preview130/bridge.mjs` there), where the owner approves once and the
+upload rule is opened and put back.
 
 What holds each value:
 
@@ -125,7 +119,7 @@ copy, with a policy of its own. Only Chrome (jsdom) and the sites are doubles. T
 
 ## Open points
 
-1. **Permission.** The owner's file rule above has to exist on the Mac. An upload lease does not replace it: such a session ends as `PREVIEW_ONLY` before the file.
+1. **Permission.** The owner has to approve the pilot in the shared bridge, which opens the file rule. An upload lease does not replace it: such a session ends as `PREVIEW_ONLY` before the file.
 2. **Instagram after the crop step** (edit, caption, counter) follows the known labels but was never observed through Harness. `fill` sets the text of the editor directly; if Instagram drops it, the result is `CAPTION_UNPROVEN`.
 3. **Facebook.** The Business Suite home page follows the check in `managed724.mjs`. The composer, destination list, Reels steps and labels are assumptions. If the file field only appears after "add photo", the job stops with `FILE_INPUT_UNKNOWN`, because that button may open a system window.
 4. Only Turkish and English labels. The Reels notice is known in Turkish only; another text ends as `UNEXPECTED_DIALOG`.

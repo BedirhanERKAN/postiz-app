@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkScope, digest, lockedDriver, pilot } from './pilot.mjs';
 import { fakeDriver } from './fake-meta.mjs';
 
@@ -108,4 +110,14 @@ test('time ends the job by either clock, but the tab can still be closed', async
     assert.equal((await driver.call('close_tab', { profile: 'Test', tabId })).closed, true);
     assert.equal(count('snapshot'), 0);
   }
+});
+
+test('the command only shows a scope, a live run is refused even with the right digest', () => {
+  const scope = make(), path = join(uploads, 'scope.json'), script = fileURLToPath(new URL('./pilot.mjs', import.meta.url));
+  writeFileSync(path, JSON.stringify(scope));
+  const command = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  assert.ok(command('show', path).stdout.includes(digest(scope)));
+  const run = command('run', path, '--approve', digest(scope));
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^USE_SHARED_BRIDGE/);
 });
