@@ -1,9 +1,10 @@
 // The real page and controller on loopback, without the Postiz database. Started by panel.sh.
 // Whoever has the printed link is the panel's only user. Only offline mode has drafts.
+// Cloud mode rehearses tools/harness724/cloud-link with one fictional account. It accepts only a test bridge.
 // Composer mode uses the real Harness and Chrome, but every page is the fictional site of testsite.cjs.
 require('reflect-metadata');
-const { randomBytes, timingSafeEqual } = require('node:crypto');
-const { mkdirSync, readFileSync } = require('node:fs');
+const { createPublicKey, generateKeyPairSync, randomBytes, timingSafeEqual } = require('node:crypto');
+const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { homedir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -12,7 +13,7 @@ const { NestFactory } = require('@nestjs/core');
 
 const output = process.env.H724_TEST_BUILD;
 const mode = process.argv[2];
-if (!output || !['offline', 'local', 'composer'].includes(mode)) throw new Error('Run through panel.sh');
+if (!output || !['offline', 'local', 'composer', 'cloud'].includes(mode)) throw new Error('Run through panel.sh');
 const { Harness724Controller } = require(join(output, 'apps/backend/src/api/routes/harness724.controller.js'));
 const { createTestSite } = require('./testsite.cjs');
 const { PrismaService } = require(join(output, 'libraries/nestjs-libraries/src/database/prisma/prisma.service.js'));
@@ -22,7 +23,7 @@ const org = 'panel';
 const home = resolve(process.env.POSTIZ_HARNESS724_PANEL_HOME || join(homedir(), '.postiz-harness724'));
 mkdirSync(join(home, 'handoff'), { recursive: true, mode: 0o700 });
 Object.assign(process.env, {
-  POSTIZ_HARNESS724_MODE: mode === 'offline' ? mode : 'local', POSTIZ_HARNESS724_OWNER: owner, POSTIZ_HARNESS724_HANDOFF: join(home, 'handoff'),
+  POSTIZ_HARNESS724_MODE: ['offline', 'cloud'].includes(mode) ? mode : 'local', POSTIZ_HARNESS724_OWNER: owner, POSTIZ_HARNESS724_HANDOFF: join(home, 'handoff'),
   // Fictional and real accounts never share a file.
   POSTIZ_HARNESS724_LEDGER: join(home, mode + '.sqlite'),
 });
@@ -36,7 +37,7 @@ const drafts = mode !== 'offline' ? [] : [
   draft('panel-facebook', 'facebook', '900000000001', '[]'),
 ];
 // The preview needs a Postiz channel. This panel has no database, so the owner names the one Instagram account it may use.
-const named = mode === 'offline' ? 'kurgu.kahve' : (process.env.POSTIZ_HARNESS724_PANEL_INSTAGRAM ?? '').replace(/^@/, '').toLowerCase();
+const named = ['offline', 'cloud'].includes(mode) ? 'kurgu.kahve' : (process.env.POSTIZ_HARNESS724_PANEL_INSTAGRAM ?? '').replace(/^@/, '').toLowerCase();
 if (named && !/^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/.test(named)) throw new Error('POSTIZ_HARNESS724_PANEL_INSTAGRAM is not an Instagram name');
 const channels = named ? [{ id: 'panel-channel-instagram', organizationId: org, name: named, internalId: 'panel-' + named, providerIdentifier: 'instagram',
   profile: named, picture: null, type: 'social', token: '', disabled: false, inBetweenSteps: false, refreshNeeded: false, deletedAt: null }] : [];
@@ -45,8 +46,24 @@ const visible = where => drafts.filter(item => where.organizationId === org && (
 const database = {
   userOrganization: { findFirst: async ({ where }) => where.userId === owner && where.organizationId === org ? { id: 'panel' } : null },
   post: { findFirst: async ({ where }) => visible(where)[0] ?? null, findMany: async ({ where }) => visible(where) },
-  integration: { findFirst: async ({ where }) => channels.find(item => item.id === where.id && item.organizationId === where.organizationId) ?? null },
+  integration: { findFirst: async ({ where }) => channels.find(item => item.id === where.id && item.organizationId === where.organizationId) ?? null,
+    findMany: async ({ where }) => channels.filter(item => where.id.in.includes(item.id) && item.organizationId === where.organizationId) },
 };
+
+// The server's half of the pairing, made on the first start. The Mac gets its half from what is printed: no secret is in it.
+function pair() {
+  const [folder, key, file] = ['cloud-preview130', 'cloud-signing.pem', 'cloud.json'].map(name => join(home, name));
+  const command = [process.execPath, join(__dirname, 'cloud-link/end.mjs'), 'serve', '--link', 'rehearsal', '--dir', folder];
+  if (command.some(part => !/^[\w./+-]+$/.test(part))) throw new Error('This rehearsal needs folders without spaces');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const listed = [{ integration: channels[0].id, profile: 'Test', account: named }];
+  if (!existsSync(key)) writeFileSync(key, generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify({ version: 1, link: 'rehearsal', key, channels: listed }), { mode: 0o600, flag: 'wx' });
+  Object.assign(process.env, { POSTIZ_HARNESS724_CLOUD_LINK: file, POSTIZ_HARNESS724_PREVIEW130_DIR: folder });
+  const mac = { version: 1, link: 'rehearsal', dir: 'DIR', operator: owner, key: createPublicKey(readFileSync(key)).export({ type: 'spki', format: 'der' }).toString('base64'), channels: listed,
+    ssh: { host: 'HOST', port: 22, user: 'USER', identity: 'IDENTITY', knownHosts: 'KNOWN_HOSTS' } };
+  return `\nFor link.json on the Mac, with the words in capitals replaced:\n${JSON.stringify(mac)}\nFor authorized_keys on this server, before the Mac's new public key:\nrestrict,command="${command.join(' ')}"`;
+}
 
 // Joins the compiled page and its CommonJS dependencies into one script.
 function bundle(entry) {
@@ -81,6 +98,9 @@ async function start() {
   // Set in every mode, so an inherited address never turns local mode into something else.
   let site;
   delete process.env.POSTIZ_HARNESS724_TEST_COMPOSER;
+  // Nothing listens there and nothing calls it. The setting alone keeps every bridge but the test one out.
+  if (mode === 'cloud') process.env.POSTIZ_HARNESS724_TEST_COMPOSER = 'http://127.0.0.1:4725';
+  const pairing = mode === 'cloud' ? pair() : '';
   if (mode === 'composer') {
     site = await createTestSite(Number(process.env.POSTIZ_HARNESS724_TEST_COMPOSER_PORT ?? 4725));
     process.env.POSTIZ_HARNESS724_TEST_COMPOSER = site.origin;
@@ -120,7 +140,7 @@ async function start() {
   });
   await app.listen(Number(process.env.POSTIZ_HARNESS724_PANEL_PORT ?? 4724), '127.0.0.1');
   host = '127.0.0.1:' + app.getHttpServer().address().port;
-  console.log(`Harness 724 panel (${mode}). Open this private link in your browser:\nhttp://${host}/?key=${key}\nSaved lists: ${home}${site ? `\nTest site and its active accounts: ${site.origin}/` : ''}\nStop with Ctrl+C.`);
+  console.log(`Harness 724 panel (${mode}). Open this private link in your browser:\nhttp://${host}/?key=${key}\nSaved lists: ${home}${site ? `\nTest site and its active accounts: ${site.origin}/` : ''}${pairing}\nStop with Ctrl+C.`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => Promise.all([app.close(), site?.close()]).then(() => process.exit(0)));
 }
 start().catch(error => {

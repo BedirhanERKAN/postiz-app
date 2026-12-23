@@ -3,12 +3,15 @@
 import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
-import { InventoryComponent } from '@gitroom/frontend/components/harness724/inventory.component';
+import { CloudPreviewComponent, InventoryComponent } from '@gitroom/frontend/components/harness724/inventory.component';
+import type { CloudChannel } from '@gitroom/frontend/components/harness724/inventory.component';
 
 type Options = {
-  mode: 'offline' | 'local';
+  mode: 'offline' | 'local' | 'cloud';
   drafts: { id: string; updatedAt: string; integration: { name: string; providerIdentifier: string } }[];
   profiles: string[];
+  channels?: CloudChannel[];
+  test?: boolean;
 };
 type Run = {
   status: 'REVIEW' | 'HANDOFF' | 'VERIFIED_SYNTHETIC';
@@ -74,6 +77,7 @@ export default function Harness724Page() {
   const { data: run, error: runError, isLoading: loadingRun, mutate } = useHarnessRun(draftId ? path : null, busy);
   const draft = options?.drafts.find(item => item.id === draftId);
   const local = options?.mode === 'local';
+  const cloud = options?.mode === 'cloud';
   const error = actionError || (optionsError && 'Harness 724 is unavailable for this workspace.') ||
     (runError && !busy && 'Draft status is unavailable.');
 
@@ -148,11 +152,13 @@ export default function Harness724Page() {
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-5 p-6">
       <h1 className="text-2xl font-semibold">Browser Harness 724</h1>
-      <p>{local
+      <p>{cloud
+        ? 'Shows a preview in Chrome on your own Mac, which collects the request from this server itself. It never publishes.'
+        : local
         ? 'Opens the provider page in your own Chrome and prepares your files for you to attach. It never publishes.'
         : 'Offline rehearsal with synthetic profiles and media. Live pilot is disabled.'}</p>
       {error && <p role="alert">{error}</p>}
-      {options && <section className="flex flex-col gap-4">
+      {options && !cloud && <section className="flex flex-col gap-4">
         <label className="flex flex-col gap-1">
           Draft
           <select className="rounded border bg-transparent p-2" value={draftId} disabled={busy}
@@ -226,7 +232,8 @@ export default function Harness724Page() {
           </>}
         </div>
       </section>}
-      {options && <InventoryComponent profiles={options.profiles} />}
+      {options && !cloud && <InventoryComponent profiles={options.profiles} />}
+      {cloud && <CloudPreviewComponent channels={options.channels ?? []} test={options.test === true} />}
     </main>
   );
 }

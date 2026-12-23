@@ -67,6 +67,8 @@ async function serve(options) {
   process.stdout.on('error', leave);
   onLines(process.stdin, UP, message => { last = last.then(() => end.answer(message)).then(value => { process.stdout.write(JSON.stringify(value) + '\n'); }); }, leave);
   process.stdin.once('end', leave);
+  // The panel learns at once that the Mac is gone, also when sshd ends this process.
+  for (const name of ['SIGHUP', 'SIGTERM']) process.once(name, leave);
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
