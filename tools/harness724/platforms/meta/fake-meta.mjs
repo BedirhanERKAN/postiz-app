@@ -37,7 +37,7 @@ export function fakeSite({ input, scenario = 'ok', language = 'tr' }) {
       crop: shell(say('Kırp', 'Crop'), next()),
       edit: shell(say('Düzenle', 'Edit'), next()),
       caption: shell(video ? say('Yeni Reels videosu', 'New reel') : say('Yeni gönderi oluştur', 'Create new post'), ...(is('no-caption-field') ? [] : [caption(tab)]),
-        button(say('Paylaş', 'Share'), { disabled: is('final-disabled') }), ...(is('two-finals') ? [button(say('Paylaş', 'Share'))] : [])),
+        button(say('Paylaş', 'Share'), { disabled: is('final-disabled') || (is('final-lost') && tab.wrote && (tab.reads = (tab.reads ?? 0) + 1) > 5) }), ...(is('two-finals') ? [button(say('Paylaş', 'Share'))] : [])),
     })[tab.step]];
   };
   const facebookItems = tab => {

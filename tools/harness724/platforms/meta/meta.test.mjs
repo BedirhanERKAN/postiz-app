@@ -70,7 +70,7 @@ for (const [name, cases] of Object.entries(BEFORE)) for (const [scenario, reason
 
 const AFTER = { // The file is in the page: the tab stays open and nothing is repeated.
   'instagram post': { 'upload-unclear': 'UPLOAD_UNCERTAIN', 'no-preview': 'PREVIEW_UNVERIFIED', 'rejected': 'MEDIA_REJECTED', 'foreign': 'UNEXPECTED_DIALOG', 'click-unclear': 'CLICK_UNCERTAIN', 'stuck': 'STEP_STUCK',
-    'no-caption-field': 'CAPTION_FIELD_UNKNOWN', 'caption-present': 'CAPTION_NOT_EMPTY', 'caption-reverted': 'CAPTION_UNPROVEN', 'editor-ignores': 'CAPTION_UNPROVEN', 'final-disabled': 'FINAL_DISABLED', 'two-finals': 'FINAL_AMBIGUOUS' },
+    'no-caption-field': 'CAPTION_FIELD_UNKNOWN', 'caption-present': 'CAPTION_NOT_EMPTY', 'caption-reverted': 'CAPTION_UNPROVEN', 'editor-ignores': 'CAPTION_UNPROVEN', 'final-disabled': 'FINAL_DISABLED', 'final-lost': 'FINAL_LOST', 'two-finals': 'FINAL_AMBIGUOUS' },
   'instagram reel': { 'foreign': 'UNEXPECTED_DIALOG', 'rejected': 'MEDIA_REJECTED' },
   'facebook post': { 'upload-unclear': 'UPLOAD_UNCERTAIN', 'rejected': 'MEDIA_REJECTED', 'no-media-proof': 'MEDIA_UNVERIFIED', 'no-caption-field': 'CAPTION_FIELD_UNKNOWN', 'final-disabled': 'FINAL_DISABLED', 'scheduled': 'SCHEDULE_ACTIVE' },
   'facebook reel': { 'click-unclear': 'CLICK_UNCERTAIN', 'stuck': 'STEP_STUCK' },

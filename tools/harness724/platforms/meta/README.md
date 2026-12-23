@@ -4,7 +4,13 @@
 goes on to the last screen, writes the caption and **stops there**. It never publishes, schedules or saves. The tab stays
 open for the owner. There is no social API, Playwright, cookie or session copy involved.
 
-Status on 23 December 2026: tested offline only. Not yet tried on a real account. See [Open points](#open-points).
+Status on 23 December 2026: tested offline only, up to a real Browser Assistants gateway and session with jsdom instead of
+Chrome. Not yet tried on a real account. See [Open points](#open-points).
+
+| File | |
+| --- | --- |
+| `index.mjs` | The adapter, `prepare(driver, input)` |
+| `pilot.mjs` | A real session, the lock for one approved scope and the command for a supervised pilot |
 
 ## Input
 
@@ -37,17 +43,48 @@ with an error, `call` **throws an error with that `code`**. It must never repeat
 `health`, `new_tab`, `navigate`, `scroll`, `snapshot`, `click`, `verify`, `fill`, `upload_file` and `close_tab`.
 All calls of a job belong to one stdio session.
 
-```js
-const driver = { async call(tool, args) {
-  const reply = await client.callTool({ name: 'browser_' + tool, arguments: args });
-  if (reply.isError) throw Object.assign(new Error('refused'), { code: reply.structuredContent?.error?.code ?? 'HARNESS_ERROR' });
-  return reply.structuredContent;
-} };
+Any driver with this contract works, also the panel's `lockedDriver`. `pilot.mjs` has one of its own, see below.
+`preview130/session.mjs` as released cannot be used: it holds an upload lease, which may neither write nor go on.
+
+## Pilot
+
+`openSession({ app })` starts the ordinary, unchanged `server/stdio.mjs` of the installed Browser Assistants as the desktop
+user and returns `{ call, end }`. If the owner's policy grants no file, the session offers no upload tool and the job ends as
+`UPLOAD_NOT_PERMITTED` before a tab is opened. `pilot({ scope, approval, session, uploads, halted, report })` then runs the
+adapter with an input made from the scope alone.
+
+```json
+{ "platform": "facebook", "kind": "post", "profile": "Test", "origin": "https://business.facebook.com",
+  "account": "Kurgu Kahve", "pageId": "100000000000001", "instagram": "kurgu.kahve",
+  "file": { "name": "photo-1.png", "type": "image/png", "sha256": "<64 hex>" },
+  "caption": "TEST #test", "expires": "2026-12-24T10:10:00.000Z" }
 ```
 
-The session needs the owner's existing upload approval for this profile, site and file (`docs/LOCAL-UPLOAD.md` there). The
-adapter does not ask for a permission. `preview130/session.mjs` cannot be the driver: it holds an upload lease and does not
-pass on `fill`, `navigate`, `scroll` or `verify`.
+`pageId` and `instagram` are for Facebook. The origin of Instagram is `https://www.instagram.com`. `expires` is at most 10 minutes ahead.
+`approval` is the digest of the whole scope, so a change of any value needs a new approval.
+
+```sh
+node tools/harness724/platforms/meta/pilot.mjs show scope.json                      # opens nothing
+node tools/harness724/platforms/meta/pilot.mjs run scope.json --approve <digest>    # Node 24.2 or later
+```
+
+A scope file runs once: `run` leaves `scope.json.used` beside it. The tab stays open until the owner closes it.
+
+The owner prepares the file and the rule as in `docs/LOCAL-UPLOAD.md` of Browser Assistants: the copy in `uploads/`, a
+`localUploads` entry with this profile, origin and digest, and `traffic: "off"` for the profile. Nothing here writes them.
+**That rule has no end of its own and counts for every local session, so the owner removes it after the pilot.**
+
+What holds each value:
+
+| Value | Browser Assistants, by the owner's rule | Lock in `pilot.mjs` |
+| --- | --- | --- |
+| Profile, origin | For the upload | For every call |
+| File digest | Compared with the rule | The prepared copy is compared with the scope, right before the upload |
+| Account, page | No | Read from the lock's own snapshot before every click, text and upload |
+| Text, 10 minutes | No | Exact text, once. Wall and monotonic clock |
+| Publishing | No | Only the names in `PRESS`, only in their phase. After the last screen only looking and closing |
+
+The right column protects against mistakes of the adapter, not against another program of the same Mac user.
 
 ## Result
 
@@ -63,7 +100,7 @@ pass on `fill`, `navigate`, `scroll` or `verify`.
 | `media` | `ACCEPTED`: Instagram opened its crop step; Facebook switched on the button or showed media tools |
 | `caption` | `PROVEN`: the exact text was read back twice. `NONE`, `NOT_FILLED`, `UNCERTAIN` |
 | `counter` | Instagram's character counter: `MATCHES`, `DIFFERS` (never `READY`) or `NOT_SEEN` |
-| `final` | `SEEN`: exactly one enabled publish button. It is only read |
+| `final` | `SEEN`: exactly one enabled publish button, still there on a second look. It is only read |
 | `tab` | `tabId` and `OPEN`, `CLOSED`, `UNVERIFIED` or `NONE` |
 | `presses` | Every kind of control that was pressed |
 
@@ -79,16 +116,16 @@ pass on `fill`, `navigate`, `scroll` or `verify`.
 ## Tests
 
 ```sh
-node --test tools/harness724/platforms/meta/meta.test.mjs
+node --test tools/harness724/platforms/meta/meta.test.mjs tools/harness724/platforms/meta/pilot.test.mjs
 POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 or 1.4.0 checkout with node_modules> node --test tools/harness724/platforms/meta/contract.test.mjs
 ```
 
-The first uses a fictional site in memory. The second puts the real tool schemas, field rules, preview-only rule and page script
-in between, with jsdom instead of Chrome.
+The first line uses a fictional site in memory. The second starts the real gateway, stdio session and page script from a private
+copy, with a policy of its own. Only Chrome (jsdom) and the sites are doubles. The copies stay in the temporary folder.
 
 ## Open points
 
-1. **Permission.** The upload lease of 1.3.0 and 1.4.0 ends at the crop step by design: no Next, no text, and Instagram only. With it every job here ends as `PREVIEW_ONLY` before the file. The last screen needs an owner's file approval in the policy instead, which also requires `traffic: "off"`. Only the owner can decide that.
+1. **Permission.** The owner's file rule above has to exist on the Mac. An upload lease does not replace it: such a session ends as `PREVIEW_ONLY` before the file.
 2. **Instagram after the crop step** (edit, caption, counter) follows the known labels but was never observed through Harness. `fill` sets the text of the editor directly; if Instagram drops it, the result is `CAPTION_UNPROVEN`.
 3. **Facebook.** The Business Suite home page follows the check in `managed724.mjs`. The composer, destination list, Reels steps and labels are assumptions. If the file field only appears after "add photo", the job stops with `FILE_INPUT_UNKNOWN`, because that button may open a system window.
 4. Only Turkish and English labels. The Reels notice is known in Turkish only; another text ends as `UNEXPECTED_DIALOG`.
