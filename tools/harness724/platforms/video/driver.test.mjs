@@ -2,10 +2,12 @@
 //   node --test tools/harness724/platforms/video/driver.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fingerprint, lockScope, scopedDriver } from './driver.mjs';
 import { prepare } from './index.mjs';
 import { CHANNEL, fakeDriver, HANDLE, OTHER, PROFILE } from './fake-driver.mjs';
@@ -139,4 +141,14 @@ test('after the approved time or a cancel only own tabs can be closed', async ()
   assert.equal((await s.driver.call('close_tab', { tabId })).closed, true);
   const stop = new AbortController(), c = setup('youtube', { signal: stop.signal }), tab = await c.enter(); stop.abort();
   await assert.rejects(c.give(tab), { code: 'CANCELLED' }); assert.equal((await c.driver.call('close_tab', { tabId: tab })).closed, true);
+});
+
+test('the command line shows a request and starts nothing', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'h724v-')), 'request.json'), now = Date.now();
+  const request = { ...requests.tiktok, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 60_000).toISOString() };
+  writeFileSync(path, JSON.stringify(request));
+  const start = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./pilot.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
+  const print = fingerprint(lockScope(request)), shown = start('show', path), run = start('run', path, '--scope', print);
+  assert.deepEqual([shown.status, shown.stdout.trim().split('\n').at(-1)], [0, 'scope ' + print]);
+  assert.deepEqual([run.status, run.stdout, run.stderr.trim(), existsSync(path + '.' + request.job + '.claim')], [1, '', 'USE_SHARED_BRIDGE', false]);
 });

@@ -56,15 +56,13 @@ One refused action ends the run (`refused()`). Keys, scripts, coordinates, scree
 **Harness itself does not limit typing and clicks to one request.** An ordinary local session may do both wherever the owner's site rules allow it, so for those this lock is the
 only one. Only the file is also pinned by Harness.
 
-## One attempt: `pilot.mjs`
+## `pilot.mjs`
 
-```sh
-node pilot.mjs show request.json                       # everything that is locked, and its fingerprint
-node pilot.mjs run request.json --scope <fingerprint>  # once for each job
-```
+`node pilot.mjs show request.json` prints everything that is locked, and its fingerprint. The fingerprint is no secret and proves no approval, so there is
+no command here that starts an attempt: `run` ends with `USE_SHARED_BRIDGE`. A real attempt goes through the panel's shared bridge and the owner's approval there.
 
-Needs Node 24 on the owner's Mac. `run` keeps the last screen open until Ctrl+C or the end of the time, closes its tab and prints one line without account, text or file name.
-It does not remove a draft. After `REVIEW` the tab stays open, and the job cannot be started again.
+The function `pilot()` goes the whole way for the tests: one claim for each job, `openDriver`, `prepare`, `final()`, then its tab is closed. It does not remove a
+draft. After `REVIEW` the tab stays open.
 More codes: `REQUEST_INVALID`, `ORIGIN_INVALID`, `SCOPE_NOT_APPROVED`, `ALREADY_DONE`, `FILE_NOT_STAGED`, `FILE_DIFFERENT`, `APPROVAL_EXPIRED`, `PUBLISH_LOCKED`, `TEXT_NOT_APPROVED`, `FINAL_UNVERIFIED`.
 
 ## input

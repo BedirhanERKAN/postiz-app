@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-// One supervised attempt on the owner's Mac. It publishes nothing and stops on the last screen.
-//   node pilot.mjs show <request.json>                                    prints what is locked, and its fingerprint
-//   node pilot.mjs run <request.json> --scope <fingerprint> [--app <folder>]
-// `run` shows the last screen until Ctrl+C or the end of the approved time and then closes its tab. A job runs once.
+// Prints what a request locks. A real attempt starts only from the shared bridge, with the owner's own approval:
+// the fingerprint printed here is no secret, so it proves no approval. `pilot` is the whole way in one function, for the tests.
+//   node pilot.mjs show <request.json>
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
 import { CODE } from '../../preview130/ipc.mjs';
 import { fingerprint, lockScope, openDriver } from './driver.mjs';
 import { prepare } from './index.mjs';
@@ -35,15 +33,12 @@ export async function pilot({ path, approved, signal, shown = () => {}, ...optio
   finally { await driver?.close(); }
 }
 
-async function main(argv) {
-  const { values, positionals: [mode, path] } = parseArgs({ args: argv, allowPositionals: true, options: { scope: { type: 'string' }, app: { type: 'string' } } });
-  if (!['show', 'run'].includes(mode) || !path) throw new Error('Usage: pilot.mjs show|run <request.json> [--scope <fingerprint>] [--app <folder>]');
-  if (mode === 'show') { const scope = lockScope(JSON.parse(readFileSync(path, 'utf8'))); console.log(JSON.stringify(scope, null, 2) + '\nscope ' + fingerprint(scope)); return; }
-  const stop = new AbortController();
-  for (const event of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(event, () => stop.abort());
-  const result = await pilot({ path, approved: values.scope, signal: stop.signal, ...(values.app ? { app: values.app } : {}),
-    shown: () => console.log('The last screen is open in Chrome. Nothing is published. Please press nothing there. Ctrl+C closes the tab.') });
-  console.log(JSON.stringify(result));
-  process.exitCode = result.status === 'PREPARED' ? 0 : 1;
+function main([mode, path, ...more]) {
+  if (mode === 'run') fail('USE_SHARED_BRIDGE');
+  if (mode !== 'show' || !path || more.length) throw new Error('Usage: pilot.mjs show <request.json>');
+  const scope = lockScope(JSON.parse(readFileSync(path, 'utf8')));
+  console.log(JSON.stringify(scope, null, 2) + '\nscope ' + fingerprint(scope));
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).catch(error => { console.error(CODE.test(error.code ?? '') ? error.code : error.message); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { main(process.argv.slice(2)); } catch (error) { console.error(CODE.test(error.code ?? '') ? error.code : error.message); process.exitCode = 1; }
+}
