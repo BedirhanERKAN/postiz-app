@@ -103,7 +103,7 @@ function world(name, cases) {
         if (['VERIFIED', 'REFUSED', 'FAILED'].includes(value.status)) return { ...value, notices: [...notices] };
         await each(value);
         await pause(200);
-      }, 'the result', 60_000);
+      }, 'the result', 200_000); // Longer than the three minutes for an approval, so that a run ends with its own reason.
     }
     const front = async () => { const tab = (await mac.tabs()).at(-1); if (tab && !tab.active) await mac.show(tab.id); };
     const permission = async () => JSON.parse((await promisify(execFile)(process.execPath, [join(root, 'scripts/cli.mjs'), 'upload-lease', 'status'], { env: environment() })).stdout);
