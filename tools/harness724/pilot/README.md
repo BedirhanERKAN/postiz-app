@@ -90,7 +90,8 @@ needed because a session that asked for a lease may otherwise neither type nor g
 `final-screen.mjs` holds Postiz's side, tested against a fictional session. It opens nothing: on a real Mac a file stays refused with `MEDIA_PILOT_CLOSED` even if every check passes.
 
 - **Support, gateway and extension apart.** `browser_health` has to report a version after 1.3.x, `final-screen-v1` in `gatewayCapabilities`, and the same word in the `capabilities` of
-  the extension of this very Chrome profile, with `versionMatchesServer`. The bridge asks at its start, every five minutes and before each job with a file. The link passes on the version
+  the extension of this very Chrome profile. That entry has to have the same `profile` and `browserName`, `connected: true`, `versionMatchesServer: true` and the gateway's own
+  `extensionVersion`, and its name has to be in `profiles` once. A second entry that could be meant, also in another spelling, counts as none. Versions have to be text and times numbers. The bridge asks at its start, every five minutes and before each job with a file. The link passes on the version
   and yes or no, for listed profiles only. A missing, old or unreadable answer counts as no.
 - **Before a file leaves the browser** `/launches` shows both answers, the version and the reason, and offers no start for a post with a file. The server refuses the bytes, the plan and
   the start of a waiting job by itself.

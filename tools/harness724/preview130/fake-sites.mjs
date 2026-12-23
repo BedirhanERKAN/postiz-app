@@ -12,9 +12,9 @@ export const FINAL_SCENARIOS = { 'ok': {}, 'wrong-account': { linkedin: 'other-a
   // What the ability in ../pilot/README.md has to refuse, and Browser Assistants without it.
   'other-session': {}, 'other-target': {}, 'text-changed': {}, 'permit-expired': {}, 'gateway-130': {}, 'extension-old': {}, 'no-version': {} };
 
-export const fictionalHealth = (scenario, health = { browsers: [{ browserName: 'Test', versionMatchesServer: true, capabilities: [] }] }) => ({ ...health, server: 'browser-assistants',
-  ...(scenario === 'no-version' ? { version: undefined } : { version: scenario === 'gateway-130' ? '1.3.0' : '1.5.0' }), gatewayCapabilities: scenario === 'gateway-130' ? [] : [CAPABILITY],
-  browsers: health.browsers.map(item => ({ ...item, capabilities: [...item.capabilities, ...(scenario === 'extension-old' ? [] : [CAPABILITY])] })) });
+export const fictionalHealth = (scenario, health = { browsers: [{ browserName: 'Test', versionMatchesServer: true, capabilities: [] }] }, version = scenario === 'gateway-130' ? '1.3.0' : '1.5.0') => ({ ...health, server: 'browser-assistants',
+  ...(scenario === 'no-version' ? { version: undefined } : { version }), profiles: health.browsers.map(item => item.browserName), gatewayCapabilities: scenario === 'gateway-130' ? [] : [CAPABILITY],
+  browsers: health.browsers.map(item => ({ ...item, profile: item.browserName, connected: true, extensionVersion: version, capabilities: [...item.capabilities, ...(scenario === 'extension-old' ? [] : [CAPABILITY])] })) });
 
 export function fakeSite({ scenario = 'ok', request, store, log = () => {}, die = () => {} }) {
   const { platform, profile, account, label } = request, named = FINAL_SCENARIOS[scenario]?.[platform] ?? scenario;

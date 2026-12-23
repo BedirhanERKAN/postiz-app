@@ -76,6 +76,49 @@ for (const [scenario, reason, asked] of [['other-session', 'LEASE_OTHER_SESSION'
   });
 }
 
+// One entry as status() of Browser Assistants builds it: `profile` repeats `browserName`, and `profiles` lists the connected ones.
+const healthy = {
+  browser: more => ({ profile: 'Test', browserName: 'Test', browserId: 'b1', connectionId: 'c1', connected: true, extensionVersion: '1.5.0', versionMatchesServer: true, capabilities: [CAPABILITY], ...more }),
+  health: more => ({ server: 'browser-assistants', version: '1.5.0', gatewayCapabilities: [CAPABILITY], profiles: ['Test'], browsers: [healthy.browser()], ...more }),
+};
+
+test('support: a profile counts only if every sign names it, once, connected and in the version of the gateway', () => {
+  const { browser, health } = healthy, reason = (value, name = 'Test') => supportReason(readSupport(value), name), MISSING = 'FINAL_EXTENSION_MISSING';
+  const other = browser({ profile: 'Diger', browserName: 'Diger', browserId: 'b2', capabilities: [] });
+  // Valid: alone, and beside another profile without the ability, which stays without it.
+  assert.equal(reason(health()), null);
+  const two = health({ profiles: ['Test', 'Diger'], browsers: [browser(), other] });
+  assert.deepEqual([reason(two), reason(two, 'Diger')], [null, MISSING]);
+  for (const [label, value] of Object.entries({
+    'no profile': health({ browsers: [browser({ profile: undefined })] }), 'no browserName': health({ browsers: [browser({ browserName: undefined })] }), 'profile and browserName differ': health({ browsers: [browser({ profile: 'Diger' })] }),
+    'browserName and profile differ': health({ browsers: [browser({ browserName: 'Diger' })] }), 'only written differently': health({ browsers: [browser({ profile: 'test' })] }), 'a list for a name': health({ browsers: [browser({ profile: ['Test'], browserName: ['Test'] })] }),
+    'no word on the connection': health({ browsers: [browser({ connected: undefined })] }), 'not connected': health({ browsers: [browser({ connected: false })] }), 'connected as text': health({ browsers: [browser({ connected: 'true' })] }),
+    'not among the connected': health({ profiles: [] }), 'no list of the connected': health({ profiles: undefined }), 'listed twice': health({ profiles: ['Test', 'Test'] }), 'listed in two spellings': health({ profiles: ['Test', 'TEST'] }),
+    'two entries': health({ browsers: [browser(), browser({ browserId: 'b2' })] }), 'a second entry that is gone': health({ browsers: [browser(), browser({ browserId: 'b2', connected: false })] }), 'a second entry by its profile': health({ browsers: [browser(), { ...other, profile: 'Test' }] }),
+    'a second spelling': health({ browsers: [browser(), browser({ profile: 'TEST', browserName: 'TEST' })] }),
+    'no extension version': health({ browsers: [browser({ extensionVersion: undefined })] }), 'older extension, said to match': health({ browsers: [browser({ extensionVersion: '1.3.0' })] }), 'newer extension, said to match': health({ browsers: [browser({ extensionVersion: '1.6.0' })] }),
+    'same version, said to differ': health({ browsers: [browser({ versionMatchesServer: false })] }), 'version in a list': health({ browsers: [browser({ extensionVersion: ['1.5.0'] })] }), 'match as text': health({ browsers: [browser({ versionMatchesServer: 'true' })] }),
+    'no entries': health({ browsers: undefined }), 'an empty entry': health({ browsers: [null] }),
+  })) assert.equal(reason(value), MISSING, label);
+  // The way through the files and the link can only take away.
+  for (const extension of [['Test', 'Test'], ['Test', 'TEST'], [['Test']], 'Test', undefined]) assert.equal(supportReason(plainSupport({ version: '1.5.0', gateway: true, extension }), 'Test'), MISSING, JSON.stringify(extension));
+});
+
+test('support and permit: what only reads like a version or a time is none', () => {
+  const { health } = healthy;
+  for (const version of [['1.5.0'], [['1.5.0']], { toString: () => '1.5.0' }, 1.5, 150, true, null, '1.5.0 ', '1.5.0\n', 'v1.5.0', '1.5.0-rc.1', '01.5', '']) {
+    assert.equal(supportReason(readSupport(health({ version })), 'Test'), 'HARNESS_VERSION', String(version));
+    assert.equal(supportReason(plainSupport({ version, gateway: true, extension: ['Test'] }), 'Test'), 'HARNESS_VERSION', String(version));
+  }
+  for (const gateway of ['true', 1, [true]]) assert.equal(supportReason(plainSupport({ version: '1.5.0', gateway, extension: ['Test'] }), 'Test'), 'FINAL_GATEWAY_MISSING');
+  const ask = wanted({ ...insta, profile: 'Test', text, title: '', files: [] }, 'https://www.instagram.com'), held = { requestId: 'r', session: 's', end: performance.now() + 5000 };
+  const answer = remainingMs => ({ state: 'active', remainingMs, scope: { ...ask, requestId: 'r', session: 's' } });
+  for (const good of [1, 1000, 600_000]) assert.equal(permitReason(answer(good), ask, held), null);
+  for (const bad of ['1000', [1000], true, { valueOf: () => 1000 }, new Date(1000), 1000n, NaN, Infinity, -1, 0, null, '', 600_001]) assert.equal(permitReason(answer(bad), ask, held), 'APPROVAL_EXPIRED', String(bad));
+  for (const end of [undefined, NaN, Infinity, String(held.end), [held.end]]) assert.equal(permitReason(answer(1000), ask, { ...held, end }), 'APPROVAL_EXPIRED', String(end));
+  assert.equal(permitReason({ ...answer(1000), scope: { ...answer(1000).scope, minutes: '10' } }, ask, held), 'APPROVAL_SCOPE');
+});
+
 test('permit contract: every field, both clocks and both halves count', () => {
   const request = { ...insta, profile: 'Test', text, title: '', files: [{ name: picture.name, sha256: 'b'.repeat(64) }] }, ask = wanted(request, 'https://www.instagram.com'), held = { requestId: 'r', session: 's', end: performance.now() + 1000 };
   const good = { state: 'active', remainingMs: 1000, scope: { ...ask, requestId: 'r', session: 's' } }, change = more => ({ ...good, scope: { ...good.scope, ...more } });
@@ -86,9 +129,9 @@ test('permit contract: every field, both clocks and both halves count', () => {
     assert.equal(permitReason(answer, ask, held), reason, JSON.stringify(answer));
   }
   assert.equal(permitReason(good, ask, { ...held, end: performance.now() - 1 }), 'APPROVAL_EXPIRED');
-  const browser = more => ({ browserName: 'Test', versionMatchesServer: true, capabilities: [CAPABILITY], ...more }), health = more => ({ server: 'browser-assistants', version: '1.5.0', gatewayCapabilities: [CAPABILITY], browsers: [browser()], ...more });
+  const { browser, health } = healthy;
   for (const [value, reason] of [[health(), null], [health({ version: '1.3.0' }), 'FINAL_GATEWAY_MISSING'], [health({ version: undefined }), 'HARNESS_VERSION'], [health({ version: '1.5' }), 'HARNESS_VERSION'], [health({ server: 'x' }), 'HARNESS_VERSION'], [null, 'HARNESS_VERSION'],
-    [health({ gatewayCapabilities: undefined }), 'FINAL_GATEWAY_MISSING'], [health({ browsers: [browser({ capabilities: [] })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ versionMatchesServer: false })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ browserName: 'Diger' })] }), 'FINAL_EXTENSION_MISSING']]) {
+    [health({ gatewayCapabilities: undefined }), 'FINAL_GATEWAY_MISSING'], [health({ browsers: [browser({ capabilities: [] })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ versionMatchesServer: false })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ profile: 'Diger', browserName: 'Diger' })], profiles: ['Diger'] }), 'FINAL_EXTENSION_MISSING']]) {
     assert.equal(supportReason(readSupport(value), 'Test'), reason); assert.equal(supportReason(plainSupport(readSupport(value), ['Test']), 'Test'), reason);
   }
 });

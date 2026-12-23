@@ -202,3 +202,17 @@ test('publish lock: no way into the queue while only previews are allowed, and n
     if (earlier === undefined) delete process.env.PZ724_DELIVERY; else process.env.PZ724_DELIVERY = earlier;
   }
 });
+
+test('the server takes the support of a profile only from a fresh, clear answer, and never opens files on a real Mac', async () => {
+  const { previews } = service('preview130.js'), root = mkdtempSync(join(tmpdir(), 'h724-support-')), at = new Date().toISOString();
+  const ask = async (final, test = true, more = {}) => {
+    writeFileSync(join(root, 'bridge.json'), JSON.stringify({ version: 1, state: 'READY', mock: test, updatedAt: at, final: { pilot: true, version: '1.5.0', gateway: true, extension: ['Test'], at, ...final }, ...more }), { mode: 0o600 });
+    const runs = previews(join(root, 'runs.sqlite'), root, test);
+    try { return (await runs.support('Test')).reason; } finally { runs.close(); }
+  };
+  assert.equal(await ask({}), null);
+  assert.equal(await ask({}, false), 'MEDIA_PILOT_CLOSED');
+  for (const [final, reason] of [[{ version: ['1.5.0'] }, 'HARNESS_VERSION'], [{ version: '1.5' }, 'HARNESS_VERSION'], [{ version: '1..5.0' }, 'HARNESS_VERSION'], [{ version: 1.5 }, 'HARNESS_VERSION'], [{ gateway: 'true' }, 'FINAL_GATEWAY_MISSING'],
+    [{ extension: ['Test', 'Test'] }, 'FINAL_EXTENSION_MISSING'], [{ extension: 'Test' }, 'FINAL_EXTENSION_MISSING'], [{ extension: [['Test']] }, 'FINAL_EXTENSION_MISSING'], [{ pilot: 'true' }, 'FINAL_NOT_PERMITTED'],
+    [{ at: Date.now() }, 'FINAL_SUPPORT_UNKNOWN'], [{ at: new Date(Date.now() - 12 * 60_000).toISOString() }, 'FINAL_SUPPORT_UNKNOWN']]) assert.equal(await ask(final), reason, JSON.stringify(final));
+});

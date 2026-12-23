@@ -200,9 +200,9 @@ export function previews(file: string, directory: string, test: boolean, now = (
     const value = await readShared(join(directory, 'bridge.json')), { running, mock } = await bridge();
     const final = value?.final as { pilot?: unknown; version?: unknown; gateway?: unknown; extension?: unknown; at?: unknown } | undefined;
     const known = running && mock === test && Boolean(final) && age(final!.at, now()) <= supportMs;
-    const version = known && typeof final!.version === 'string' && /^[\d.]{5,14}$/.test(final!.version) ? final!.version : null;
+    const version = known && typeof final!.version === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(final!.version) ? final!.version : null;
     const gateway = known ? final!.gateway === true : null;
-    const extension = known ? Array.isArray(final!.extension) && final!.extension.includes(profile) : null;
+    const extension = known ? Array.isArray(final!.extension) && final!.extension.filter(name => name === profile).length === 1 : null;
     const reason = !running ? 'BRIDGE_NOT_RUNNING' : mock !== test ? 'BRIDGE_MODE' : !known ? 'FINAL_SUPPORT_UNKNOWN' : final!.pilot !== true ? 'FINAL_NOT_PERMITTED'
       : !version ? 'HARNESS_VERSION' : !gateway ? 'FINAL_GATEWAY_MISSING' : !extension ? 'FINAL_EXTENSION_MISSING' : !test ? 'MEDIA_PILOT_CLOSED' : null;
     return { version, gateway, extension, reason };

@@ -130,7 +130,8 @@ async function openPermit({ request, adapter, call, report, ledger, halted, time
   ledger.lease.requestId = typeof first?.scope?.requestId === 'string' ? first.scope.requestId : null; await ledger.save();
   const wrong = first?.state !== 'pending' ? 'APPROVAL_SCOPE' : permitReason(first, ask);
   if (wrong) stop(wrong);
-  const allowed = Math.min(Number(first.approvalMs) || 0, 180_000);
+  if (!Number.isFinite(first.approvalMs) || first.approvalMs <= 0) stop('APPROVAL_EXPIRED'); // A number, not something that reads like one.
+  const allowed = Math.min(first.approvalMs, 180_000);
   await report.set({ state: 'AWAITING_APPROVAL', until: new Date(Date.now() + allowed).toISOString(), cleanup: { ...report.status.cleanup, lease: 'OPEN' } });
   approval(first.scope, allowed);
   for (const end = Date.now() + allowed; ;) {
