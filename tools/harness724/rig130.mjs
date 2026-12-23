@@ -2,7 +2,7 @@
 // extension in a throwaway headless Chrome, and a local page in place of www.instagram.com. No other name resolves there.
 // It never touches the installed service, a personal Chrome profile or a real site, and it uses no Playwright.
 //
-//   node rig130.mjs <new private folder>      keeps running for the full panel; "show" is POST /show on the printed address
+//   node rig130.mjs <new private folder>      keeps running for the full panel; rig.json names the addresses for show and approve (POST)
 //
 // Two things a person does on a real Mac are simulated here and nowhere else: approve() writes the approval file that the
 // macOS administrator dialog would write, and show() brings a tab to the front.
@@ -109,12 +109,14 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     try {
       const tabs = await mac.tabs();
       if (pathname === '/show' && tabs.length) await mac.show(tabs.at(-1).id);
+      // The command that the bridge printed, as the owner would run it with sudo.
+      if (pathname === '/approve') { let text = ''; for await (const chunk of req) text += chunk; mac.approve(scopeOf(text)); }
       res.end(JSON.stringify({ tabs: await mac.tabs(), did: mac.did() }) + '\n');
     } catch { res.writeHead(500).end(); }
   }).listen(0, '127.0.0.1');
   await once(control, 'listening');
   writeFileSync(join(mac.home, 'rig.json'), JSON.stringify({ home: mac.home, profile: mac.profile, socket: mac.socket, approvals: mac.approvals,
-    control: `http://127.0.0.1:${control.address().port}/show?key=${key}` }) + '\n', { mode: 0o600 });
+    show: `http://127.0.0.1:${control.address().port}/show?key=${key}`, approve: `http://127.0.0.1:${control.address().port}/approve?key=${key}` }) + '\n', { mode: 0o600 });
   process.stdout.write(`ready ${mac.home}/rig.json\n`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => mac.close().then(() => process.exit(0)));
 }

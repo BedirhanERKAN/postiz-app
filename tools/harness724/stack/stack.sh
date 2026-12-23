@@ -61,7 +61,7 @@ up() {
   backend() { spawn backend "$SRC/apps/backend" app "${rig[@]}" USER="${USER:-}" LOGNAME="${USER:-}" PORT=$API DISABLE_REGISTRATION="$1" \
     POSTIZ_HARNESS724_MODE=local POSTIZ_HARNESS724_OWNER="$2" POSTIZ_HARNESS724_SCHEMA_ROOT="$POSTIZ_HARNESS724_SCHEMA_ROOT" \
     POSTIZ_HARNESS724_NODE="$POSTIZ_HARNESS724_NODE" POSTIZ_HARNESS724_LEDGER="$D/ledger/runs.sqlite" POSTIZ_HARNESS724_HANDOFF="$D/handoff" \
-    POSTIZ_HARNESS724_PREVIEW130_DIR="$D/preview130" POSTIZ_HARNESS724_PREVIEW130_MOCK="${H724_MOCK_BRIDGE:-}" \
+    POSTIZ_HARNESS724_PREVIEW130_DIR="$D/preview130" \
     "$NODE" --require "$SRC/tools/harness724/stack/guard.cjs" --experimental-require-module ./dist/apps/backend/src/main.js; wait_port $API 180 backend; }
   if [ ! -s "$D/run/owner" ]; then
     # Registration is open only for this one step, on 127.0.0.1.

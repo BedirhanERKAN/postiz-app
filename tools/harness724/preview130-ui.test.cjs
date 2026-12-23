@@ -106,18 +106,23 @@ const control = text => label(text)?.querySelector('select, input');
 const options = text => [...control(text).options].map(item => item.value).filter(Boolean);
 const button = text => [...box.querySelectorAll('button')].find(item => item.textContent === text || item.getAttribute('aria-label') === text);
 const tick = () => [...box.querySelectorAll('label')].find(item => item.textContent.includes('I compared the channel')).querySelector('input');
-const press = async item => { await act(async () => { item.click(); await pause(10); }); };
+// The panel disables its choices while it reads files or waits for an answer. A fixed pause is too short on a busy computer.
+const idle = async () => { for (let round = 0; round < 80 && control('Postiz channel')?.disabled; round++) await act(async () => pause(50)); };
+const press = async item => { await act(async () => { item.click(); await pause(10); }); await idle(); };
 const choose = (text, value) => act(async () => {
   const item = control(text);
   Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(item, value);
   item.dispatchEvent(new window.Event('change', { bubbles: true }));
 });
 const picker = () => control('One PNG image');
-const add = (...files) => act(async () => {
-  Object.defineProperty(picker(), 'files', { configurable: true, value: files });
-  picker().dispatchEvent(new window.Event('change', { bubbles: true }));
-  await pause(80);
-});
+const add = async (...files) => {
+  await act(async () => {
+    Object.defineProperty(picker(), 'files', { configurable: true, value: files });
+    picker().dispatchEvent(new window.Event('change', { bubbles: true }));
+    await pause(20);
+  });
+  await idle();
+};
 async function ready(...files) {
   await open();
   await choose('Postiz channel', 'ig');
