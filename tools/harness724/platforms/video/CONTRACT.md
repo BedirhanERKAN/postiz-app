@@ -29,6 +29,43 @@ Arguments and answers are those of 1.3.0. `call` of `withMacHarness` in `apps/ba
 
 The driver of the Instagram preview (`preview130/session.mjs`) does **not** fit. It has no `fill`, and a session that asked for an
 `upload_lease` is preview only: Harness refuses typing and `Next` there, and gives leases for Instagram only. This adapter never asks for one.
+The panel's `lockedDriver` (`preview130/final.mjs` on its branch) fits, and can use the `call` of `openDriver` below as its own.
+
+## The driver of a pilot: `driver.mjs`
+
+`openDriver({ request, app, node, env, signal })` starts the unchanged `server/stdio.mjs` of Browser Assistants 1.3.0 as an ordinary local session and
+returns a driver with `call`, `tools`, `halted()`, `refused()`, `tabs()`, `final()` and `close()`. It rejects with a `code` and opens no page if the request, the staged
+file, the version or the upload tool is not right. Harness lists that tool only while the owner's rules allow an upload.
+
+`request` has exactly these fields: `version: 1`, `job` (UUID v4), `test: true` (file and text are synthetic), `createdAt`, `expiresAt` (at most 10 minutes later), `platform`,
+`profile`, `origin` (`https://studio.youtube.com` or `https://www.tiktok.com`), `account`, `title`, `description`, `madeForKids` (`null` for TikTok), `allowDraft` and
+`files` with one MP4: `{name, type, size, sha256}`. It is copied and frozen. `fingerprint(scope)` covers every field.
+
+| Locked | How |
+| --- | --- |
+| Profile, tab | Added to every call by the driver. Only tabs it opened itself |
+| Site | Only the upload address of this account and TikTok's home page. No `navigate` |
+| Account | Read by the driver itself from the last snapshot before each action, not taken from the adapter |
+| File | Staged copy compared with size and SHA-256 at the start and right before the upload. Given once. Harness compares it with the owner's rule as well |
+| Text | Exactly the approved text, in its own field, once |
+| Time | After `expiresAt` every call is `APPROVAL_EXPIRED`, except closing an own tab |
+| Presses | A `button` named `Next` / `İleri` / `Sonraki`, at most 6, YouTube only, and never again once the last screen was seen. The approved answer about children |
+| Last screen | `final()` is true only if file, texts and comparison went through this driver and a new snapshot shows the last screen |
+
+One refused action ends the run (`refused()`). Keys, scripts, coordinates, screenshots and leases do not exist here.
+**Harness itself does not limit typing and clicks to one request.** An ordinary local session may do both wherever the owner's site rules allow it, so for those this lock is the
+only one. Only the file is also pinned by Harness.
+
+## One attempt: `pilot.mjs`
+
+```sh
+node pilot.mjs show request.json                       # everything that is locked, and its fingerprint
+node pilot.mjs run request.json --scope <fingerprint>  # once for each job
+```
+
+Needs Node 24 on the owner's Mac. `run` keeps the last screen open until Ctrl+C or the end of the time, closes its tab and prints one line without account, text or file name.
+It does not remove a draft. After `REVIEW` the tab stays open, and the job cannot be started again.
+More codes: `REQUEST_INVALID`, `ORIGIN_INVALID`, `SCOPE_NOT_APPROVED`, `ALREADY_DONE`, `FILE_NOT_STAGED`, `FILE_DIFFERENT`, `APPROVAL_EXPIRED`, `PUBLISH_LOCKED`, `TEXT_NOT_APPROVED`, `FINAL_UNVERIFIED`.
 
 ## input
 
@@ -79,17 +116,18 @@ Codes of Harness itself, such as `UPLOAD_DENIED` or `FILL_NOT_CONFIRMED`, are pa
 ## Tests
 
 ```sh
-node --test tools/harness724/platforms/video/video.test.mjs
-POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/platforms/video/real.test.mjs
+node --test tools/harness724/platforms/video/video.test.mjs tools/harness724/platforms/video/driver.test.mjs
+POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/platforms/video/real.test.mjs tools/harness724/platforms/video/gateway.test.mjs
 ```
 
-The first uses `fake-driver.mjs`. The second uses the real page script, tool schemas and field rules on fictional pages in jsdom.
-Neither is evidence for the real sites.
+The first line uses fictional sites in memory. `real.test.mjs` adds the real page script, tool schemas and field rules. `gateway.test.mjs` runs `pilot.mjs` with the real stdio
+client, gateway and rule file, also without the owner's rule. Chrome is always jsdom.
+None of them is evidence for the real sites.
 
 ## Before a pilot on the Mac
 
 1. The owner's policy must already allow these staged test files (`localUploads`) for `https://studio.youtube.com` or `https://www.tiktok.com`, with
-   `traffic: "off"` for the profile. Without it the result is `UPLOAD_NOT_PERMITTED`, `UPLOAD_UNAVAILABLE` or `UPLOAD_DENIED`. The adapter cannot change it.
+   `traffic: "off"` for the profile. Remove the rule afterwards. Without it the result is `UPLOAD_NOT_PERMITTED`, `UPLOAD_UNAVAILABLE` or `UPLOAD_DENIED`. The adapter cannot change it.
 2. Synthetic files and text only, one attempt, with the owner watching.
 3. To confirm there: the address with `d=ud` opens the upload dialog, the field names in the interface language, that TikTok's editor keeps text set by
    `browser_fill`, and that both pages work in a background tab. If one is different, the result is `REFUSED` or `REVIEW`, not a guess.

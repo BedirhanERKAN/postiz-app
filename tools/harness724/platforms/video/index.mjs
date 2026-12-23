@@ -30,7 +30,8 @@ const VISIBILITY = [/^(?:private|ozel)\b/, /^(?:unlisted|liste disi)\b/, /^(?:pu
 const channelIn = (item, origin) => { const url = address(item.href); return url?.origin === origin ? /^\/channel\/(UC[\w-]{22})(?:\/|$)/.exec(url.pathname)?.[1] : undefined; };
 const handleIn = item => { const url = address(item.href); return url?.origin === 'https://www.tiktok.com' ? /^\/@([a-z0-9._]{2,24})\/?$/.exec(url.pathname.toLowerCase())?.[1] : undefined; };
 
-const sites = {
+// Also read by driver.mjs, which proves account and page by itself before it lets anything through.
+export const sites = {
   youtube: {
     account: /^UC[A-Za-z0-9_-]{22}$/,
     upload: account => `https://studio.youtube.com/channel/${account}/videos/upload?d=ud`,
@@ -70,7 +71,7 @@ const sites = {
 };
 
 // Checks everything that needs no browser. Returns what the steps use and nothing else of the input.
-function check(input) {
+export function check(input) {
   const { platform, profile, account, title = '', description = '', files, madeForKids, allowDraft } = input ?? {};
   if (!Object.hasOwn(sites, platform ?? '')) stop('PLATFORM_UNSUPPORTED');
   const site = sites[platform];
