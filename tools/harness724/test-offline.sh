@@ -11,4 +11,4 @@ ln -s "$H724_TEST_BUILD/libraries/helpers/src" "$H724_TEST_BUILD/modules/@gitroo
 ln -s "$H724_TEST_BUILD/libraries/react-shared-libraries/src" "$H724_TEST_BUILD/modules/@gitroom/react"
 ln -s "$H724_TEST_BUILD/apps/frontend/src" "$H724_TEST_BUILD/modules/@gitroom/frontend"
 node --test tools/harness724/offline.test.cjs tools/harness724/local.test.cjs tools/harness724/inventory.test.cjs tools/harness724/panel.test.cjs tools/harness724/composer.test.cjs \
-  tools/harness724/preview130-api.test.cjs tools/harness724/preview130-ui.test.cjs tools/harness724/preview130/bridge.test.mjs tools/harness724/preview130/foreground.test.mjs tools/harness724/preview130/real.test.mjs tools/harness724/lite/lite.test.mjs
+  tools/harness724/preview130-api.test.cjs tools/harness724/preview130-ui.test.cjs tools/harness724/preview130/bridge.test.mjs tools/harness724/preview130/foreground.test.mjs tools/harness724/preview130/real.test.mjs tools/harness724/lite/lite.test.mjs tools/harness724/cloud-link/cloud.test.cjs

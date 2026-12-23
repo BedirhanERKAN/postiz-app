@@ -413,6 +413,11 @@ permission ended. The Reels notice was absent in both runs.
 7. The panel must show `confirmed` for every file. Check that no composer, draft or tab is left, and that
    `browser-assistants upload-lease status` shows `none` again. After any other result stop and do not repeat.
 
+### From Postiz on a server
+
+`POSTIZ_HARNESS724_MODE=cloud` with [cloud-link](cloud-link/CONTRACT.md) hands the same preview to the owner's Mac over an SSH
+connection that the Mac opens. It is a separate, explicit choice, covers only the preview API and has been tested offline only.
+
 ## Preparing a post for a chosen target
 
 `Prepare a post for a target` works in local mode for Facebook Pages, YouTube
