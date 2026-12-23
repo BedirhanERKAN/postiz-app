@@ -32,7 +32,7 @@ const followMs = 45 * 60 * 1000;
 const maxWaiting = 60;
 const maxMedia = 200;
 // Nothing was handed over yet when these come, so the job may simply wait on.
-const notYet = ['BRIDGE_NOT_RUNNING', 'PREPARATION_OPEN'];
+const notYet = ['BRIDGE_NOT_RUNNING', 'PREPARATION_OPEN', 'FINAL_SUPPORT_UNKNOWN'];
 
 export function finalPosts(value: unknown): FinalPost[] {
   if (!Array.isArray(value) || !value.length || value.length > finalTargets.size) throw new Error('POST_INVALID');

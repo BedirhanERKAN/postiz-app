@@ -15,10 +15,12 @@ import { adapters } from './adapters.mjs';
 import { finalScreen } from './final.mjs';
 import { chromeTab } from './foreground.mjs';
 import { endPilot, openPilot, SESSION } from '../pilot/pilot.mjs';
+import { readSupport, supportReason } from '../pilot/final-screen.mjs';
 import { ROOT } from '../pilot/pilot-owner.mjs';
 import { APP, attach, checkScript, leaseStatus, openSession, privateFolder } from './session.mjs';
 
 const SELF = fileURLToPath(import.meta.url), FAKE = fileURLToPath(new URL('./fake-session.mjs', import.meta.url));
+const SUPPORT_MS = 5 * 60_000;
 const TIME = { settle: 750, polls: 20, approval: 2000, tab: 90_000, tabPoll: 2000, look: 20_000 };
 const say = text => process.stdout.write(text + '\n');
 const quote = value => /^[A-Za-z0-9_./:=@-]+$/.test(value) ? value : "'" + String(value).replaceAll("'", "'\\''") + "'";
@@ -34,6 +36,17 @@ async function show(action, tabId, url) {
   clearTimeout(slow);
   say(action === 'look' ? `Own tab found by macOS: ${answer}` : `Video tab brought to the front, once: ${answer}`);
   return answer;
+}
+
+// Asks Browser Assistants what it can do, in a session of its own that opens no page. The extension is named for each profile.
+async function support(options) {
+  if (options.mock) return readSupport((await import('./fake-sites.mjs')).fictionalHealth(options.env?.H724_FAKE_SCENARIO), true);
+  let session = null;
+  try {
+    const folder = privateFolder();
+    session = await openSession({ script: SESSION, node: options.node, app: options.app, files: '-', folder, env: options.env });
+    return readSupport(await session.call('health', {}), true);
+  } catch { return readSupport(null, true); } finally { await session?.kill(); }
 }
 
 // What the guard needs if this process disappears. Lives in the private folder, not in the job.
@@ -63,7 +76,7 @@ export async function runJob(options, job, signal) {
     // The preview session of 1.3.0 can neither type nor go on. A real last screen needs the owner's pilot, see ../pilot/README.md.
     if (final && !mock && !options.pilot) stop('FINAL_NOT_PERMITTED');
     // A 1.3.0 upload rule can be bound neither to this session nor to a time, so a file stays out of the pilot. See ../pilot/README.md.
-    if (final && !mock && request.files.length && options.pilot.media !== true) stop('MEDIA_PILOT_CLOSED');
+    if (final && !mock && request.files.length && options.pilot.media !== true) stop(supportReason(await support(options), request.profile) ?? 'MEDIA_PILOT_CLOSED');
     if (final && !adapter) stop('ADAPTER_REQUIRED');
     const files = await checkFiles(directory, request);
     folder = privateFolder();
@@ -90,7 +103,7 @@ export async function runJob(options, job, signal) {
     const { call } = session;
     // One attempt with the file, whatever comes of it: right after it the owner's side closes the upload rule.
     const once = async (tool, args) => { if (tool === 'upload_file' && !request.files.length) stop('UPLOAD_NOT_PERMITTED'); try { return await call(tool, args); } finally { if (tool === 'upload_file') pilot.used(); } };
-    await (final ? finalScreen : preview)({ request: pilot?.request ?? request, adapter, call: pilot ? once : call, tools: pilot ? JSON.parse(readFileSync(join(folder, 'tools.json'), 'utf8')).filter(tool => tool !== 'upload_file' || request.files.length) : undefined, report, ledger, halted, time, foreground: options.foreground, approval(scope, ms) {
+    await (final ? finalScreen : preview)({ request: pilot?.request ?? request, adapter, call: pilot ? once : call, tools: pilot ? JSON.parse(readFileSync(join(folder, 'tools.json'), 'utf8')).filter(tool => tool !== 'upload_file' || request.files.length) : undefined, report, ledger, halted, time, lease: final && mock && request.files.length > 0, foreground: options.foreground, approval(scope, ms) {
       say(`\nJob ${job}\n${final ? request.platform : 'Instagram'} account ${scope.account} in Chrome profile ${scope.profile}, preview only.`);
       // A real-looking command for a fictional request would only confuse the owner.
       say(mock ? 'Mock: the approval comes by itself.\n' : `Approve within ${Math.round(ms / 60_000)} minutes in another Terminal window, or press Ctrl+C here:\n\n  ${approvalCommand(scope)}\n`);
@@ -139,9 +152,13 @@ const result = status => say(status ? `${status.job}: ${status.outcome}${status.
 
 export async function watch(options, signal) {
   const { directory, mock = false } = options, broken = new Set();
-  let job = null;
-  const present = state => writeBridge(directory, { state, mock, job });
+  let job = null, final = null;
+  const present = state => writeBridge(directory, { state, mock, job, ...(final ? { final } : {}) });
   await present('READY');
+  // Only told to the panel, so that it can say why before a file leaves the browser. Each job asks again.
+  const look = async () => { final = { ...(options.mock || options.pilot ? await support(options) : readSupport(null)), at: new Date().toISOString() }; await present(job ? 'BUSY' : 'READY'); };
+  await look().catch(() => {});
+  const looking = setInterval(() => { if (!job) look().catch(() => {}); }, SUPPORT_MS);
   const beat = setInterval(() => present(job ? 'BUSY' : 'READY').catch(() => {}), HEARTBEAT_MS);
   try {
     await recover(options);
@@ -153,7 +170,7 @@ export async function watch(options, signal) {
         job = null; await present('READY');
       } else await new Promise(done => setTimeout(done, 500));
     }
-  } finally { clearInterval(beat); job = null; await new Promise(done => setTimeout(done, 50)); await present('STOPPED'); }
+  } finally { clearInterval(beat); clearInterval(looking); job = null; await new Promise(done => setTimeout(done, 50)); await present('STOPPED'); }
 }
 
 async function main(argv) {

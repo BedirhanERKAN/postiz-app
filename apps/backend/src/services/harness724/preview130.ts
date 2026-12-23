@@ -13,6 +13,7 @@ export type PreviewResult = {
   status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
   reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string; finalShown?: boolean; draft?: string;
 };
+export type FinalSupport = { version: string | null; gateway: boolean | null; extension: boolean | null; reason: string | null };
 // Colours that the owner's own page saw in the chosen clip. Harness has to see each of them in the playing preview.
 type PreviewFile = Choice & { colors?: string[] };
 export type PreviewJob = { org: string; operator: string; integration: string; platform: string; profile: string; account: string; files: PreviewFile[];
@@ -36,6 +37,8 @@ const requestMs = 10 * 60 * 1000 + 15 * 1000;
 // The bridge renews its files every five seconds.
 const quietMs = 20 * 1000;
 const lostMs = 2 * 60 * 1000;
+// The bridge asks Browser Assistants every five minutes what it can do.
+const supportMs = 11 * 60 * 1000;
 const waiting = ['STARTING', 'CHECKING_ACCOUNT', 'AWAITING_APPROVAL'];
 const working = ['OPENING', 'ATTACHING', 'WRITING', 'AWAITING_TAB', 'SHOWING', 'DISCARDING', 'CLEANING'];
 
@@ -191,6 +194,19 @@ export function previews(file: string, directory: string, test: boolean, now = (
     );
   `);
   const get = (id: string) => db.prepare('SELECT * FROM preview130_runs WHERE id = ?').get(id) as Run;
+  // Why a file may not go to the last screen of this profile, or null. Gateway and extension have to be proven apart, by a bridge
+  // that is there now. On a real Mac it stays closed even then: opening it is a decision of its own.
+  async function support(profile: string): Promise<FinalSupport> {
+    const value = await readShared(join(directory, 'bridge.json')), { running, mock } = await bridge();
+    const final = value?.final as { pilot?: unknown; version?: unknown; gateway?: unknown; extension?: unknown; at?: unknown } | undefined;
+    const known = running && mock === test && Boolean(final) && age(final!.at, now()) <= supportMs;
+    const version = known && typeof final!.version === 'string' && /^[\d.]{5,14}$/.test(final!.version) ? final!.version : null;
+    const gateway = known ? final!.gateway === true : null;
+    const extension = known ? Array.isArray(final!.extension) && final!.extension.includes(profile) : null;
+    const reason = !running ? 'BRIDGE_NOT_RUNNING' : mock !== test ? 'BRIDGE_MODE' : !known ? 'FINAL_SUPPORT_UNKNOWN' : final!.pilot !== true ? 'FINAL_NOT_PERMITTED'
+      : !version ? 'HARNESS_VERSION' : !gateway ? 'FINAL_GATEWAY_MISSING' : !extension ? 'FINAL_EXTENSION_MISSING' : !test ? 'MEDIA_PILOT_CLOSED' : null;
+    return { version, gateway, extension, reason };
+  }
   const visible = ({ id, result }: Run) => {
     const { status, reason, imageVerified, videoVerified, notice, finalShown, draft } = JSON.parse(result) as PreviewResult;
     return { id, status, reason, imageVerified, videoVerified, finalShown, draft, notice: [test && 'Test run without Chrome.', notice].filter(Boolean).join(' ') || undefined };
@@ -229,6 +245,7 @@ export function previews(file: string, directory: string, test: boolean, now = (
 
   return {
     close: () => db.close(),
+    support,
     async status(org: string, operator: string, id: string) {
       const run = db.prepare('SELECT * FROM preview130_runs WHERE id = ? AND org = ? AND operator = ?').get(id, org, operator) as Run | undefined;
       if (!run) throw new Error('PREVIEW_UNKNOWN');

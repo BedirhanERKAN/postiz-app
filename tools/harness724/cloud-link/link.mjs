@@ -12,6 +12,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cancelJob, checkDirectory, checkFiles, checkRequest, CODE, firstStatus, JOB, MAX_BYTES, readBridge, readStatus } from '../preview130/ipc.mjs';
+import { plainSupport } from '../pilot/final-screen.mjs';
 import { DOWN, onLines, PROTOCOL } from './wire.mjs';
 
 const refuse = code => { throw new Error(code); };
@@ -98,7 +99,8 @@ export async function runLink({ config, dial = () => overSsh(config.ssh), signal
   const mark = (job, name) => writeFile(join(directory, job, name), '', { mode: 0o600, flag: 'wx' });
   async function bridge() {
     const value = await readBridge(directory), fresh = Math.abs(Date.now() - Date.parse(value?.updatedAt)) <= 20_000;
-    return { state: fresh && ['READY', 'BUSY'].includes(value.state) ? value.state : 'STOPPED', mock: value?.mock === true };
+    const final = fresh ? plainSupport(value.final, config.channels.map(item => item.profile)) : null, ageMs = Date.now() - Date.parse(value?.final?.at);
+    return { state: fresh && ['READY', 'BUSY'].includes(value.state) ? value.state : 'STOPPED', mock: value?.mock === true, ...(final && ageMs >= 0 ? { final: { ...final, ageMs } } : {}) };
   }
   const refusal = async (job, reason) => ({ ...firstStatus(job, [], (await bridge()).mock), state: 'DONE', outcome: 'REFUSED', reason });
 

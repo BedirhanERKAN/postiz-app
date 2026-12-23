@@ -67,7 +67,8 @@ function refused(error: unknown): HttpException {
   if (['TARGET_UNKNOWN', 'BRAND_UNKNOWN', 'PREVIEW_UNKNOWN'].includes(message)) return new NotFoundException(message);
   if (['REFRESH_RUNNING', 'ALIAS_IN_USE', 'TARGET_STALE', 'TARGET_HAS_BRAND', 'AMBIGUOUS_TARGET', 'TARGET_UNCONFIRMED',
     'PLATFORM_MISMATCH', 'CHANNEL_MISMATCH', 'CHANNEL_UNPROVEN', 'TARGET_CHANGED', 'PREPARATION_OPEN',
-    'UPLOAD_RUNNING', 'BRIDGE_NOT_RUNNING', 'BRIDGE_MODE', 'BATCH_DIFFERENT', 'SCHEDULE_FULL', 'CANCEL_REFUSED'].includes(message)) return new ConflictException(message);
+    'UPLOAD_RUNNING', 'BRIDGE_NOT_RUNNING', 'BRIDGE_MODE', 'BATCH_DIFFERENT', 'SCHEDULE_FULL', 'CANCEL_REFUSED',
+    'FINAL_SUPPORT_UNKNOWN', 'FINAL_NOT_PERMITTED', 'HARNESS_VERSION', 'FINAL_GATEWAY_MISSING', 'FINAL_EXTENSION_MISSING', 'MEDIA_PILOT_CLOSED'].includes(message)) return new ConflictException(message);
   return new ServiceUnavailableException('Harness 724 unavailable');
 }
 
@@ -314,8 +315,10 @@ export class Harness724Controller {
   // The raw bytes of one file for a preview. Its name is checked but never becomes a path here.
   @Post('preview130/media')
   async previewMedia(@Req() req: Session, @Query('name') name: string, @Query('type') type: string,
-    @Query('size') size: string, @Query('sha256') sha256: string) {
+    @Query('size') size: string, @Query('sha256') sha256: string, @Query('final') final?: string) {
     const { staged, open } = this.previewScope(await this.previewAccess(req));
+    // A file for the last screen of these profiles is refused before its bytes are read.
+    if (final !== undefined) await this.finalReady(open, String(final).split('\n'));
     if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['content-length'] !== size) throw new BadRequestException('MEDIA_INVALID');
     return this.withStore(open, async () => {
       const [media] = previewFiles([{ name, type, size: Number(size), sha256 }]);
@@ -406,6 +409,26 @@ export class Harness724Controller {
     return this.withStore(open, store => store.list(org, user));
   }
 
+  // What the Mac can do for each listed profile, so the panel can say why before a file leaves the browser.
+  @Get('final724/ready')
+  @Header('Cache-Control', 'no-store')
+  async finalSupport(@Req() req: Session) {
+    const scope = await this.finalScope(req);
+    return this.withStore(this.previewScope(scope).open, async runs => {
+      const profiles = [...new Set(scope.link.channels.map(item => item.profile))];
+      return Object.fromEntries(await Promise.all(profiles.map(async profile => [profile, await runs.support(profile)] as const)));
+    });
+  }
+
+  private finalReady(open: () => ReturnType<typeof previews>, profiles: string[]) {
+    return this.withStore(open, async runs => {
+      for (const profile of profiles) {
+        const { reason } = await runs.support(profile);
+        if (reason) throw new Error(reason);
+      }
+    });
+  }
+
   @Post('final724')
   async finalPlan(@Req() req: Session, @Body() body: unknown) {
     const scope = await this.finalScope(req);
@@ -416,6 +439,8 @@ export class Harness724Controller {
     return this.withStore(open, async store => {
       const chosen = finalPosts(posts);
       for (const post of chosen) await this.finalChannel(org, link, post);
+      const withFile = chosen.filter(post => post.files.length).map(post => post.profile);
+      if (withFile.length) await this.finalReady(this.previewScope(scope).open, withFile);
       // Without a time a batch is due at once. Its id then stands for the press, so a repeated press finds it again.
       const known = store.list(org, user).find(item => item.batch === batch);
       await store.add(org, user, batch, at === null ? known?.due ?? Date.now() : Date.parse(at as string), chosen, this.previewScope(scope).staged);
@@ -453,6 +478,8 @@ export class Harness724Controller {
       const scope = await this.checkedScope(org, operator);
       const { account, label } = await this.finalChannel(org, scope.link, post);
       const { staged, open } = this.previewScope(scope);
+      // Asked again: it can have changed while the post waited.
+      if (post.files.length) await this.finalReady(open, [post.profile]);
       return this.withStore(open, async runs => {
         for (const file of post.files) {
           const bytes = await store.bytes(file);

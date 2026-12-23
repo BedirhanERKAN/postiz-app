@@ -77,7 +77,7 @@ afterEach(async () => {
   root = undefined;
   for (const stop of stops.reverse()) await stop();
   // The account inventory and Postiz's own channel list are never loaded.
-  assert.deepEqual([...new Set(requests)].filter(route => !/^(?:GET \/harness724(?:\/delivery724|\/final724)?|POST \/harness724\/(?:preview130(?:\/media)?|final724(?:\/cancel)?)|GET \/harness724\/preview130\/[0-9a-f-]{36})$/.test(route)), []);
+  assert.deepEqual([...new Set(requests)].filter(route => !/^(?:GET \/harness724(?:\/delivery724|\/final724)?|POST \/harness724\/(?:preview130(?:\/media)?|final724(?:\/cancel)?)|GET \/harness724\/final724\/ready|GET \/harness724\/preview130\/[0-9a-f-]{36})$/.test(route)), []);
 });
 
 const config = () => {
@@ -255,7 +255,7 @@ async function fillLaunches(chosen, { files = [image(), new File([mp4], 'clip-1.
   for (const name of chosen) await act(async () => target(name).querySelector('input[type=checkbox]').click());
   if (when) await set(control('Önizleme zamanı'), new Date(when - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19));
 }
-const send = async name => { await act(async () => confirm().click()); await act(async () => button(name).click()); };
+const send = async name => { await until(() => !confirm().disabled, 'everything chosen is possible'); await act(async () => confirm().click()); await act(async () => button(name).click()); };
 
 test('launches: one press shows six targets on their last screen, and nothing is published', async () => {
   await connect();
@@ -300,4 +300,25 @@ test('launches: what a target cannot take is said before anything is sent', asyn
   await set(target('X').querySelector('textarea'), 'a'.repeat(281));
   assert.ok(target('X').textContent.includes('281/280') && target('X').textContent.includes('Metin çok uzun.'));
   assert.deepEqual([confirm().disabled, requests.some(route => route.startsWith('POST'))], [true, false]);
+});
+
+const transfers = () => requests.filter(route => route.startsWith('POST'));
+test('launches support: without a Mac, a version, the gateway or the extension no file leaves the browser, and the page says why', async () => {
+  for (const [scenario, expected] of [[null, ['Gateway: doğrulanamadı', 'Eklenti: doğrulanamadı', 'Mac bağlı değil']], ['no-version', ['Gateway: yok', 'Sürüm: bilinmiyor', 'sürümü okunamadı']],
+    ['gateway-130', ['Gateway: yok', 'Eklenti: yok', 'Sürüm: 1.3.0', 'tek oturuma ve süreye bağlayamıyor']], ['extension-old', ['Gateway: var', 'Eklenti: yok', 'eklenti son ekran desteğini bildirmiyor']]]) {
+    if (scenario) await connect(scenario);
+    await fillLaunches(['Instagram', 'X']);
+    const note = () => box.querySelector('[aria-label="Dosya desteği"]').textContent;
+    await until(() => expected.every(part => note().includes(part)), scenario + ' ' + expected.join());
+    assert.ok(target('Instagram').textContent.includes('Dosya gönderilmez.') && target('X').textContent.includes('Dosya gönderilmez.'));
+    assert.deepEqual([confirm().disabled, transfers()], [true, []]);
+    // The server refuses the same bytes by itself.
+    const answer = await native(origin + '/harness724/preview130/media?' + new URLSearchParams({ name: 'photo-1.png', type: 'image/png', size: String(png.length), sha256: 'a'.repeat(64), final: 'Test' }), { method: 'POST', body: png, headers: { 'Content-Type': 'application/octet-stream', cookie, origin } });
+    assert.equal(answer.status, 409);
+    // Text alone stays possible.
+    await set(target('X').querySelector('select[aria-label="X medyası"]'), 'none');
+    assert.equal(target('X').textContent.includes('Dosya gönderilmez.'), false);
+    await act(async () => root.unmount());
+    for (const stop of stops.splice(0).reverse()) await stop();
+  }
 });

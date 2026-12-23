@@ -3,6 +3,7 @@
 // can press what publishes, schedules or saves, whatever it asks for. See CONTRACT.md.
 import { plainName, stop } from './flow.mjs';
 import { CODE } from './ipc.mjs';
+import { MAX_MS, permitReason, readSupport, supportReason, wanted } from '../pilot/final-screen.mjs';
 
 const MAX_ELEMENTS = 500, MAX_CHARS = 40_000;
 const READ = ['health', 'list_tabs', 'get_state', 'snapshot', 'wait_for', 'scroll'];
@@ -21,7 +22,7 @@ const bare = value => String(value ?? '').normalize('NFC').replace(/\s+/g, '');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 // The only way from an adapter to the browser. It has no key press, script, coordinate or other site.
-export function lockedDriver({ request, adapter, call, report, ledger, halted, time, tools }) {
+export function lockedDriver({ request, adapter, call, report, ledger, halted, time, tools, permit }) {
   const proven = new Set();
   let refused = null, owner = null;
   const { profile, files } = request, final = report.status.final, views = new Map();
@@ -34,14 +35,18 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
     return view.elements.find(item => item.ref === args.ref) ?? deny('STALE_REFERENCE');
   };
   // Nothing of the post is given before a page has named the approved account, and nothing ever again after another one was seen.
-  const mine = () => { if (owner !== true) deny('ACCOUNT_LOCKED'); };
+  const mine = async () => {
+    if (owner !== true) deny('ACCOUNT_LOCKED');
+    const code = await permit?.(); // Asked anew each time: the gateway's permit can have ended since.
+    if (code) { refused = code; deny(code); }
+  };
   const steps = {
     async new_tab({ url }) {
       home(url);
       // A share address of the site itself can carry the text. Then the page has it as soon as it opens.
       const carried = [...new URL(url).searchParams].filter(([name]) => name === 'text').map(([, value]) => value);
       if (carried.some(value => value !== request.text)) deny('PUBLISH_LOCKED');
-      if (carried.length) mine();
+      if (carried.length) await mine();
       if (carried.length) await report.set({ state: 'WRITING', final: Object.assign(final, { text: 'UNCERTAIN' }) });
       ledger.opening = true; await ledger.save(); // A tab may exist even if no answer comes.
       const tab = await call('new_tab', { profile, url, active: false });
@@ -71,7 +76,7 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
     async fill(args) {
       const item = element(args);
       if (!(item.role === 'textbox' || item.editable === true) || item.uploadTarget || !args.value || ![request.text, request.title].includes(args.value)) deny('PUBLISH_LOCKED');
-      mine();
+      await mine();
       Object.assign(final, { text: 'UNCERTAIN' });
       await report.set({ state: 'WRITING', final });
       return call('fill', args);
@@ -80,7 +85,7 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
       const item = element(args), index = files.findIndex(file => file.name === args.files?.[0]);
       if (args.files?.length !== 1 || index < 0 || item.uploadTarget !== true) deny('UPLOAD_TARGET_REJECTED');
       if (report.status.files[index].attached !== 'NO') deny('LEASE_USED'); // Given once, whatever came of it.
-      mine();
+      await mine();
       await report.set({ state: 'ATTACHING', file: index });
       await report.file(index, { attached: 'UNCERTAIN' });
       if (adapter.autosaves) await report.set({ final: Object.assign(final, { draft: 'POSSIBLE' }) });
@@ -115,9 +120,33 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
   };
 }
 
-export async function finalScreen({ request, adapter, call, report, ledger, halted, time, tools }) {
+// A post with a file needs the gateway's own permit for exactly this post. Both halves have to be able to give one first.
+async function openPermit({ request, adapter, call, report, ledger, halted, time, approval }) {
+  const code = supportReason(readSupport(await call('health', {}).catch(() => null)), request.profile);
+  if (code) stop(code);
+  const ask = wanted(request, adapter.origins[0]);
+  ledger.lease = { requested: true, requestId: null }; await ledger.save();
+  const first = await call('upload_lease', { action: 'request', ...ask });
+  ledger.lease.requestId = typeof first?.scope?.requestId === 'string' ? first.scope.requestId : null; await ledger.save();
+  const wrong = first?.state !== 'pending' ? 'APPROVAL_SCOPE' : permitReason(first, ask);
+  if (wrong) stop(wrong);
+  const allowed = Math.min(Number(first.approvalMs) || 0, 180_000);
+  await report.set({ state: 'AWAITING_APPROVAL', until: new Date(Date.now() + allowed).toISOString(), cleanup: { ...report.status.cleanup, lease: 'OPEN' } });
+  approval(first.scope, allowed);
+  for (const end = Date.now() + allowed; ;) {
+    const halt = await halted(); if (halt) stop(halt);
+    const { state } = await call('upload_lease', { action: 'wait', timeoutMs: time.approval });
+    if (state === 'active') break;
+    if (state !== 'pending' || Date.now() > end) stop('APPROVAL_NOT_GIVEN');
+  }
+  const held = { requestId: first.scope.requestId, session: first.scope.session, end: performance.now() + MAX_MS };
+  return async () => permitReason(await call('upload_lease', { action: 'status' }).catch(() => null), ask, held);
+}
+
+export async function finalScreen({ request, adapter, call, report, ledger, halted, time, tools, lease = false, approval }) {
   const { profile, files, text, title } = request, { final } = report.status;
-  const driver = lockedDriver({ request, adapter, call, report, ledger, halted, time, tools });
+  const permit = lease ? await openPermit({ request, adapter, call, report, ledger, halted, time, approval }) : undefined;
+  const driver = lockedDriver({ request, adapter, call, report, ledger, halted, time, tools, permit });
   await report.set({ state: 'CHECKING_ACCOUNT', until: null });
   const result = await adapter.prepare(driver, adapter.input(request));
   // An adapter's word opens nothing. What counts is what went through the driver and what the page shows now.

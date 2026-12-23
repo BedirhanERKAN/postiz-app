@@ -15,6 +15,7 @@ type Job = { id: string; batch: string; due: number; platform: string; target: s
 type Choice = { on?: boolean; channel?: string; text?: string; media?: string };
 
 const names: Record<string, string> = { instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', x: 'X', youtube: 'YouTube', tiktok: 'TikTok' };
+type Support = { version: string | null; gateway: boolean | null; extension: boolean | null; reason: string | null };
 const kinds: Record<string, string> = { 'image/png': 'Görsel', 'video/mp4': 'Video' };
 const states: Record<string, string> = {
   WAITING: 'Zamanını bekliyor', CLAIMED: 'Hazırlanıyor', CHECKING: 'Mac onayı bekleniyor veya tarayıcıda açılıyor',
@@ -23,8 +24,11 @@ const states: Record<string, string> = {
 };
 const reasons: Record<string, string> = {
   BRIDGE_NOT_RUNNING: 'Mac bağlı değil veya köprü çalışmıyor.', PREPARATION_OPEN: 'Başka bir önizleme açık.', BRIDGE_MODE: 'Mac tarafındaki köprü bu sunucunun kipinde değil.',
-  FINAL_NOT_PERMITTED: 'Mac köprüsü son ekran pilotu kipinde başlatılmadı.', APPROVAL_NOT_GIVEN: 'Pilot Mac üzerinde zamanında onaylanmadı.', APPROVAL_SCOPE: 'Onay bu hesap, dosya ve metinle eşleşmedi.', APPROVAL_EXPIRED: 'Pilot süresi doldu.', APPROVAL_REVOKED: 'Pilot izni Mac üzerinde geri alındı.', APPROVAL_OWNER_GONE: 'Mac üzerindeki onay penceresi kapandı, iş durduruldu.', MEDIA_PILOT_CLOSED: 'Dosyalı pilot kapalı. Browser Assistants 1.3.0 yükleme iznini tek oturuma ve süreye bağlayamıyor. X ve LinkedIn yalnız metinle denenebilir.', ACCOUNT_LOCKED: 'Onaylanan hesap sayfada görülmedi, içerik verilmedi.', UPLOAD_NOT_PERMITTED: 'Browser Assistants bu dosya için izin görmüyor.', LEASE_END_UNVERIFIED: 'Pilot izninin kapandığı kanıtlanamadı. Mac üzerinde pilot-owner restore çalıştırın.', PUBLISH_LOCKED: 'Yayın kilidi bir düğmeyi durdurdu.',
+  FINAL_NOT_PERMITTED: 'Mac köprüsü son ekran pilotu kipinde başlatılmadı.', APPROVAL_NOT_GIVEN: 'Pilot Mac üzerinde zamanında onaylanmadı.', APPROVAL_SCOPE: 'Onay bu hesap, dosya ve metinle eşleşmedi.', APPROVAL_EXPIRED: 'Pilot süresi doldu.', APPROVAL_REVOKED: 'Pilot izni Mac üzerinde geri alındı.', APPROVAL_OWNER_GONE: 'Mac üzerindeki onay penceresi kapandı, iş durduruldu.', MEDIA_PILOT_CLOSED: 'Dosyalı pilot kapalı. X ve LinkedIn yalnız metinle denenebilir.', ACCOUNT_LOCKED: 'Onaylanan hesap sayfada görülmedi, içerik verilmedi.', UPLOAD_NOT_PERMITTED: 'Browser Assistants bu dosya için izin görmüyor.', LEASE_END_UNVERIFIED: 'Pilot izninin kapandığı kanıtlanamadı. Mac üzerinde pilot-owner restore çalıştırın.', PUBLISH_LOCKED: 'Yayın kilidi bir düğmeyi durdurdu.',
   IDENTITY_MISMATCH: 'Tarayıcıda başka bir hesap açık.', LOGIN_REQUIRED: 'Tarayıcıda oturum açık değil.', FINAL_UNVERIFIED: 'Son ekran veya metin kanıtlanamadı.', INTERRUPTED: 'Başlatma yarıda kesildi.',
+  FINAL_SUPPORT_UNKNOWN: 'Mac tarafının son ekran desteği henüz doğrulanamadı.', HARNESS_VERSION: 'Browser Assistants sürümü okunamadı veya eklenti sürümü uyuşmuyor.',
+  FINAL_GATEWAY_MISSING: 'Browser Assistants gateway bu dosyayı tek oturuma ve süreye bağlayamıyor.', FINAL_EXTENSION_MISSING: 'Bu Chrome profilindeki eklenti son ekran desteğini bildirmiyor.',
+  LEASE_OTHER_SESSION: 'İzin başka bir oturuma ait.', TEXT_CHANGED: 'Metin onaylanandan farklı.',
   LINK_LOST: 'Mac bağlantısı koptu.', TARGET_NOT_ALLOWED: 'Mac bu hedefe izin vermiyor.', TARGET_UNCONFIRMED: 'Kanal, profil ve hesap izinli listede eşleşmiyor.', CHANNEL_UNKNOWN: 'Postiz kanalı artık etkin değil.',
   TEXT_TOO_LONG: 'Metin veya başlık sınırı aşıyor.', TITLE_REQUIRED: 'Başlık gerekli.', AUDIENCE_REQUIRED: 'Videonun çocuklara özel olup olmadığını belirtin.', MEDIA_REQUIRED: 'Medya veya metin eksik.', MEDIA_UNSUPPORTED: 'Bu platform seçilen dosyayı almıyor.',
   TIME_INVALID: 'Önümüzdeki 30 gün içinde bir zaman seçin.', SCHEDULE_FULL: 'Çok fazla önizleme bekliyor. Önce bazılarını iptal edin.', CANCEL_REFUSED: 'Bu iş artık iptal edilemez.',
@@ -47,6 +51,17 @@ const useFinalJobs = () => {
   return useSWR('/harness724/final724', load, { shouldRetryOnError: false, refreshInterval: jobs => jobs?.some(active) ? 2000 : 15000 });
 };
 
+const useFinalSupport = () => {
+  const request = useFetch();
+  const load = useCallback(async (path: string): Promise<Record<string, Support>> => {
+    const response = await request(path);
+    if (!response.ok) throw new Error('Support unavailable');
+    return response.json();
+  }, [request]);
+  return useSWR('/harness724/final724/ready', load, { shouldRetryOnError: false, refreshInterval: 5000 });
+};
+const answers = (value?: boolean | null) => value === true ? 'var' : value === false ? 'yok' : 'doğrulanamadı';
+
 const JobList: FC<{ jobs: Job[]; busy: boolean; cancel: (id: string) => void }> = ({ jobs, busy, cancel }) => (
   <ul className="flex flex-col gap-[8px]" aria-label="Önizleme işleri">
     {jobs.map(job => <li key={job.id} className={box}>
@@ -63,6 +78,9 @@ const JobList: FC<{ jobs: Job[]; busy: boolean; cancel: (id: string) => void }> 
 export const TargetsComponent: FC<{ targets: FinalTarget[]; test: boolean }> = ({ targets, test }) => {
   const request = useFetch();
   const { data: jobs, error: jobsError, mutate } = useFinalJobs();
+  const { data: support, error: supportError, mutate: askSupport } = useFinalSupport();
+  // An answer that is missing or could not be read is no yes.
+  const closed = (profile: string, now = supportError ? undefined : support) => now?.[profile] ? now[profile].reason : 'FINAL_SUPPORT_UNKNOWN';
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
   const [kids, setKids] = useState('');
@@ -84,7 +102,8 @@ export const TargetsComponent: FC<{ targets: FinalTarget[]; test: boolean }> = (
     const file = choice.media === 'none' ? undefined : usable.find(item => item.type === choice.media) ?? usable[0];
     const length = countLength(target.platform, own);
     const missing = !channel ? 'Hesap seçin.' : length > target.text ? 'Metin çok uzun.' : target.title && !title.trim() ? 'Başlık gerekli.' : target.audience && !kids ? 'Çocuklara özel mi, belirtin.'
-      : !file && target.media === 'required' ? (target.types.length === 1 ? 'Video gerekli.' : 'Medya gerekli.') : !file && !own.trim() ? 'Metin veya medya gerekli.' : '';
+      : !file && target.media === 'required' ? (target.types.length === 1 ? 'Video gerekli.' : 'Medya gerekli.') : !file && !own.trim() ? 'Metin veya medya gerekli.'
+      : file && closed(channel.profile) ? 'Dosya gönderilmez. ' + (reasons[closed(channel.profile)!] ?? closed(channel.profile)) : '';
     return { target, choice, channel, own, usable, file, length, missing, on: Boolean(choice.on) && target.channels.length > 0 };
   });
   const chosen = rows.filter(row => row.on);
@@ -115,9 +134,15 @@ export const TargetsComponent: FC<{ targets: FinalTarget[]; test: boolean }> = (
   });
   const send = (at: string | null) => attempt('Gönderiliyor…', async () => {
     if (at && !(Date.parse(at) > Date.now())) throw new Error(reasons.TIME_INVALID);
+    // Asked once more right before the transfer. The server refuses it as well.
+    const profiles = [...new Set(posts.filter(post => post.files.length).map(post => post.profile))];
+    if (profiles.length) {
+      const now = await askSupport().catch(() => undefined), code = profiles.map(profile => closed(profile, now)).find(Boolean);
+      if (code) throw new Error('Dosya gönderilmedi. ' + (reasons[code] ?? code));
+    }
     const used = media.filter(item => posts.some(post => post.files.some(file => file.sha256 === item.sha256)));
     for (const { bytes, name, type, size, sha256 } of used) {
-      const response = await request('/harness724/preview130/media?' + new URLSearchParams({ name, type, size: String(size), sha256 }), {
+      const response = await request('/harness724/preview130/media?' + new URLSearchParams({ name, type, size: String(size), sha256, final: profiles.join('\n') }), {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes,
       });
       if (!response.ok) throw await refusal(response);
@@ -159,6 +184,13 @@ export const TargetsComponent: FC<{ targets: FinalTarget[]; test: boolean }> = (
       <span className="break-all">{item.name} · {item.size} bayt</span>
       <button type="button" className={button} disabled={busy} aria-label={item.name + ' dosyasını kaldır'} onClick={() => setMedia(media.filter(other => other !== item))}>Kaldır</button>
     </div>)}
+    <div className={box} aria-label="Dosya desteği">
+      <strong>Dosyalı son ekran desteği</strong>
+      {[...new Set(targets.flatMap(target => target.channels.map(item => item.profile)))].map(profile => {
+        const now = supportError ? undefined : support?.[profile], code = closed(profile);
+        return <span key={profile}>{profile} · Gateway: {answers(now?.gateway)} · Eklenti: {answers(now?.extension)} · Sürüm: {now?.version ?? 'bilinmiyor'} · {code ? 'Kapalı. ' + (reasons[code] ?? code) : 'Hazır.'}</span>;
+      })}
+    </div>
     <div className="grid grid-cols-2 gap-[16px] mobile:grid-cols-1">
       {rows.map(({ target, choice, channel, own, usable, file, length, missing, on }) => <fieldset key={target.platform} className={box} aria-label={names[target.platform]}>
         <label className="flex gap-[8px]">

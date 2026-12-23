@@ -10,6 +10,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cancelled, checkDirectory, checkFiles, CODE, JOB, readRequest, readStatus, waitingJobs, writeBridge } from '../preview130/ipc.mjs';
+import { plainSupport } from '../pilot/final-screen.mjs';
 import { onLines, PROTOCOL, UP } from './wire.mjs';
 
 const refuse = code => { throw new Error(code); };
@@ -17,7 +18,10 @@ const exists = path => lstat(path).then(() => true, () => false);
 
 export function cloudEnd({ link, directory }) {
   // Freshness is this server's time, so the two clocks need not agree.
-  const seen = ({ state, mock } = {}) => writeBridge(directory, { state: ['READY', 'BUSY'].includes(state) ? state : 'STOPPED', mock: mock === true, job: null });
+  const seen = ({ state, mock, final } = {}) => {
+    const support = Number.isFinite(final?.ageMs) && final.ageMs >= 0 ? plainSupport(final) : null;
+    return writeBridge(directory, { state: ['READY', 'BUSY'].includes(state) ? state : 'STOPPED', mock: mock === true, job: null, ...(support ? { final: { ...support, at: new Date(Date.now() - final.ageMs).toISOString() } } : {}) });
+  };
   // Only a job this Mac was given, and only until its result is final.
   async function open(job) {
     if (typeof job !== 'string' || !JOB.test(job) || !await exists(join(directory, job, 'sealed.json')) || !await exists(join(directory, job, 'claim'))) refuse('JOB_UNKNOWN');

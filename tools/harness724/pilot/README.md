@@ -85,6 +85,29 @@ Our side cannot close this gap: whatever it checks, another session does not ask
 Then the pilot asks for that lease, changes no `policy.json`, and media can open once the bridge sees the capability. Points 1 and 2 alone would close the gap for the upload. Point 3 is
 needed because a session that asked for a lease may otherwise neither type nor go on.
 
+### What Postiz already checks
+
+`final-screen.mjs` holds Postiz's side, tested against a fictional session. It opens nothing: on a real Mac a file stays refused with `MEDIA_PILOT_CLOSED` even if every check passes.
+
+- **Support, gateway and extension apart.** `browser_health` has to report a version after 1.3.x, `final-screen-v1` in `gatewayCapabilities`, and the same word in the `capabilities` of
+  the extension of this very Chrome profile, with `versionMatchesServer`. The bridge asks at its start, every five minutes and before each job with a file. The link passes on the version
+  and yes or no, for listed profiles only. A missing, old or unreadable answer counts as no.
+- **Before a file leaves the browser** `/launches` shows both answers, the version and the reason, and offers no start for a post with a file. The server refuses the bytes, the plan and
+  the start of a waiting job by itself.
+- **The permit.** `upload_lease` with `request` gets `purpose`, `profile`, `origin`, `account`, `minutes`, `files` (name to SHA-256) and `textSha256`, the SHA-256 of
+  `JSON.stringify([text, title])`. `request` and `status` have to answer with the same fields in `scope`, plus `requestId` and `session`; `status` also with `state` and `remainingMs`. It is
+  read again before the file and before every text.
+
+| Difference | Reason, with nothing given to the page |
+| --- | --- |
+| No readable version, no gateway support, no extension support | `HARNESS_VERSION`, `FINAL_GATEWAY_MISSING`, `FINAL_EXTENSION_MISSING` |
+| Another request or session | `LEASE_OTHER_SESSION` |
+| Another profile, site, account, purpose or file | `APPROVAL_SCOPE` |
+| Another text or title | `TEXT_CHANGED` |
+| Ended, over ten minutes or without a time | `APPROVAL_EXPIRED` |
+
+Still open for such a release: the adapters of the teams accept only versions they know (video 1.3.0, meta 1.3.0 and 1.4.0), and `pilot-session.mjs` does not offer `upload_lease`.
+
 ## Limits
 
 - 1.3.0 knows no limit per job for typing and pressing: any local program of the same Mac user with the interactive key can already do both. Account, text and publish names are

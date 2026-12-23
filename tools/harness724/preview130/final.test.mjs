@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runJob } from './bridge.mjs';
 import { locked, lockedDriver } from './final.mjs';
+import { CAPABILITY, permitReason, plainSupport, readSupport, supportReason, textDigest, wanted } from '../pilot/final-screen.mjs';
 import { checkRequest, firstStatus, readStatus } from './ipc.mjs';
 
 const FAKE = fileURLToPath(new URL('./fake-session.mjs', import.meta.url));
@@ -46,7 +47,7 @@ async function run(platform, { scenario = 'ok', more, options, before, look = 40
 for (const platform of Object.keys(posts)) {
   test(`${platform}: the last screen is shown, nothing is pressed there, and the tab is closed`, async () => {
     const { status, count } = await run(platform);
-    assert.deepEqual([status.outcome, status.reason, status.cleanup], ['PREVIEWED', null, { tabs: 'CLOSED', lease: 'NOT_REQUESTED' }], JSON.stringify(status));
+    assert.deepEqual([status.outcome, status.reason, status.cleanup], ['PREVIEWED', null, { tabs: 'CLOSED', lease: 'ENDED' }], JSON.stringify(status));
     assert.deepEqual([status.final.text, status.final.screen], ['YES', 'SHOWN']);
     assert.deepEqual(status.files.map(item => [item.attached, item.preview, item.discarded]), [['YES', 'SHOWN', 'TAB_CLOSED']]);
     assert.equal(count('upload_file'), 1);
@@ -62,6 +63,35 @@ for (const platform of Object.keys(posts)) {
     assert.deepEqual([status.outcome, status.reason, count('upload_file')], ['REVIEW', 'UPLOAD_UNCERTAIN', 1]);
   });
 }
+
+const { files: [picture], ...insta } = posts.instagram;
+for (const [scenario, reason, asked] of [['other-session', 'LEASE_OTHER_SESSION', true], ['other-target', 'APPROVAL_SCOPE', true], ['text-changed', 'TEXT_CHANGED', true], ['permit-expired', 'APPROVAL_EXPIRED', true],
+  ['no-version', 'HARNESS_VERSION', false], ['gateway-130', 'FINAL_GATEWAY_MISSING', false], ['extension-old', 'FINAL_EXTENSION_MISSING', false]]) {
+  test(`permit contract: ${scenario} gives the page neither file nor text`, async () => {
+    for (const platform of ['instagram', 'youtube']) {
+      const { status, count } = await run(platform, { scenario });
+      assert.deepEqual([status.outcome, status.reason, status.files[0].attached, status.final.text, count('upload_file'), count('fill'), count('upload_lease') > 0], ['REFUSED', reason, 'NO', 'NO', 0, 0, asked], platform + JSON.stringify(status));
+      if (!asked) assert.equal(count('new_tab'), 0);
+    }
+  });
+}
+
+test('permit contract: every field, both clocks and both halves count', () => {
+  const request = { ...insta, profile: 'Test', text, title: '', files: [{ name: picture.name, sha256: 'b'.repeat(64) }] }, ask = wanted(request, 'https://www.instagram.com'), held = { requestId: 'r', session: 's', end: performance.now() + 1000 };
+  const good = { state: 'active', remainingMs: 1000, scope: { ...ask, requestId: 'r', session: 's' } }, change = more => ({ ...good, scope: { ...good.scope, ...more } });
+  assert.equal(permitReason(good, ask, held), null);
+  for (const [answer, reason] of [[null, 'APPROVAL_EXPIRED'], [{ ...good, state: 'pending' }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: 0 }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: 3600_000 }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: undefined }, 'APPROVAL_EXPIRED'],
+    [{ state: 'active', remainingMs: 1000 }, 'LEASE_OTHER_SESSION'], [change({ session: 'x' }), 'LEASE_OTHER_SESSION'], [change({ purpose: undefined }), 'APPROVAL_SCOPE'], [change({ profile: 'Diger' }), 'APPROVAL_SCOPE'], [change({ origin: 'https://x.com' }), 'APPROVAL_SCOPE'],
+    [change({ account: 'baska' }), 'APPROVAL_SCOPE'], [change({ files: {} }), 'APPROVAL_SCOPE'], [change({ files: { ...ask.files, 'b.png': 'c' } }), 'APPROVAL_SCOPE'], [change({ textSha256: textDigest({ text, title: 'a' }) }), 'TEXT_CHANGED'], [change({ textSha256: undefined }), 'TEXT_CHANGED']]) {
+    assert.equal(permitReason(answer, ask, held), reason, JSON.stringify(answer));
+  }
+  assert.equal(permitReason(good, ask, { ...held, end: performance.now() - 1 }), 'APPROVAL_EXPIRED');
+  const browser = more => ({ browserName: 'Test', versionMatchesServer: true, capabilities: [CAPABILITY], ...more }), health = more => ({ server: 'browser-assistants', version: '1.5.0', gatewayCapabilities: [CAPABILITY], browsers: [browser()], ...more });
+  for (const [value, reason] of [[health(), null], [health({ version: '1.3.0' }), 'FINAL_GATEWAY_MISSING'], [health({ version: undefined }), 'HARNESS_VERSION'], [health({ version: '1.5' }), 'HARNESS_VERSION'], [health({ server: 'x' }), 'HARNESS_VERSION'], [null, 'HARNESS_VERSION'],
+    [health({ gatewayCapabilities: undefined }), 'FINAL_GATEWAY_MISSING'], [health({ browsers: [browser({ capabilities: [] })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ versionMatchesServer: false })] }), 'FINAL_EXTENSION_MISSING'], [health({ browsers: [browser({ browserName: 'Diger' })] }), 'FINAL_EXTENSION_MISSING']]) {
+    assert.equal(supportReason(readSupport(value), 'Test'), reason); assert.equal(supportReason(plainSupport(readSupport(value), ['Test']), 'Test'), reason);
+  }
+});
 
 test('text alone works where a site takes it, and an Instagram video is a Reel', async () => {
   for (const platform of ['x', 'linkedin']) assert.equal((await run(platform, { more: { files: [] } })).status.outcome, 'PREVIEWED');

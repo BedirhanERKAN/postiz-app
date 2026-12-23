@@ -178,7 +178,7 @@ const killed = (s, path, more) => { // The owner's half in a process of its own,
 test('a post with a file is refused on every platform before anything is asked, opened or changed', { skip, timeout: 60_000 }, async t => {
   await Promise.all(Object.keys(posts).map(async platform => {
     const s = await setup(t, platform), status = await s.run({ pilot: { root: s.dir, approverUid: uid } });
-    assert.deepEqual([status.outcome, status.reason, status.cleanup, status.files[0].attached, s.pilot, s.seen.length, existsSync(join(s.dir, 'pilot724'))], ['REFUSED', 'MEDIA_PILOT_CLOSED', { tabs: 'NONE', lease: 'NOT_REQUESTED' }, 'NO', undefined, 0, false]);
+    assert.deepEqual([status.outcome, status.reason, status.cleanup, status.files[0].attached, s.pilot, s.seen.length, existsSync(join(s.dir, 'pilot724'))], ['REFUSED', 'FINAL_GATEWAY_MISSING', { tabs: 'NONE', lease: 'NOT_REQUESTED' }, 'NO', undefined, 0, false]);
     s.clean();
   }));
 });
