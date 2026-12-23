@@ -193,7 +193,7 @@ export function previews(file: string, directory: string, test: boolean, now = (
   };
   async function bridge() {
     const value = await readShared(join(directory, 'bridge.json'));
-    return { mock: value?.mock,
+    return { mock: value?.mock, silent: value?.version === 1 && age(value.updatedAt, now()) > quietMs,
       running: value?.version === 1 && ['READY', 'BUSY'].includes(String(value.state)) && age(value.updatedAt, now()) <= quietMs };
   }
 
@@ -205,6 +205,8 @@ export function previews(file: string, directory: string, test: boolean, now = (
     if (value !== undefined) result = previewResult(value, run.id, JSON.parse(run.files) as PreviewFile[], test, now());
     else if (age(run.at, now()) > requestMs) result = { status: 'REFUSED', reason: 'REQUEST_EXPIRED' };
     else result = { status: 'WAITING', notice: (await bridge()).running ? undefined : 'Start the preview bridge on this Mac.' };
+    // On a server only the link renews bridge.json. If that is silent too, the connection is what broke. If not, it was the bridge.
+    if (sealed && value?.state !== 'DONE' && result.reason === 'BRIDGE_STOPPED' && (await bridge()).silent) result.reason = 'LINK_LOST';
     // A bridge that is still at work has to stop, because nobody follows this run any more.
     if (!['WAITING', 'RUNNING'].includes(result.status) && value?.state !== 'DONE') {
       await writeFile(join(folder, 'cancel'), '', { mode: 0o600 }).catch(() => {});

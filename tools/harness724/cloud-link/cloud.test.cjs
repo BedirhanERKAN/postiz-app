@@ -14,6 +14,7 @@ const { NestFactory } = require('@nestjs/core');
 const output = process.env.H724_TEST_BUILD;
 assert.ok(output);
 const { fixtures } = require(join(output, 'apps/backend/src/services/harness724/fixtures.js'));
+const { previews } = require(join(output, 'apps/backend/src/services/harness724/preview130.js'));
 const { Harness724Controller } = require(join(output, 'apps/backend/src/api/routes/harness724.controller.js'));
 const { PrismaService } = require(join(output, 'libraries/nestjs-libraries/src/database/prisma/prisma.service.js'));
 const png = fixtures.get('harness724:pixel.png').bytes;
@@ -66,6 +67,8 @@ const start = (change = {}, headers) => send('/preview130', JSON.stringify({ int
 const until = async (what, check, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const value = await check(); if (value) return value; } assert.fail('Timed out: ' + what); };
 const final = id => until('final state', async () => { const { body } = await send('/preview130/' + id); return ['WAITING', 'RUNNING'].includes(body.status) ? null : body; });
 const local = (id, name = 'status.json') => { try { return JSON.parse(readFileSync(join(mac, id, name), 'utf8')); } catch { return null; } };
+const server = id => JSON.parse(readFileSync(join(cloud, id, 'status.json'), 'utf8'));
+const events = () => readFileSync(join(mac, 'cloud-link.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).event);
 const dials = [];
 function run(options = {}) {
   const stop = new AbortController();
@@ -124,6 +127,39 @@ test('cloud link: a lost connection discards the open preview, ends the permissi
   assert.deepEqual([local(id).outcome, local(id).cleanup, local(id).files[0].discarded], ['CANCELLED', { tabs: 'CLOSED', lease: 'ENDED' }, 'CONFIRMED']);
   const { status, reason } = await final(id);
   assert.deepEqual([status, reason, dials.length > 1], ['FAILED', 'LINK_LOST', true]);
+  // The bridge's own record stays as it was. Only the link knows who wrote the cancel, and the server gets that.
+  assert.deepEqual([local(id).reason, server(id).reason, events()], ['CANCELLED_BY_PANEL', 'LINK_LOST', ['TAKEN', 'LINK_LOST', 'REPORTED']]);
+});
+
+for (const drop of [false, true]) test('cloud link: an explicit cancel keeps its reason' + (drop ? ', also when the connection breaks right after it' : ''), async () => {
+  const id = await begin('ok', '300');
+  await until('open preview', () => local(id)?.state === 'SHOWING');
+  writeFileSync(join(cloud, id, 'cancel'), '', { mode: 0o600 });
+  await until('the cancel arrives', () => existsSync(join(mac, id, 'cancel')));
+  if (drop) dials.at(-1).kill('SIGKILL');
+  const { status, reason } = await final(id);
+  assert.deepEqual([status, reason, server(id).reason, local(id).reason, local(id).cleanup], ['FAILED', 'CANCELLED_BY_PANEL', 'CANCELLED_BY_PANEL', 'CANCELLED_BY_PANEL', { tabs: 'CLOSED', lease: 'ENDED' }]);
+  await until('report', () => existsSync(join(mac, id, 'reported')));
+  assert.deepEqual([existsSync(join(mac, id, 'lost')), events(), dials.length > 1], [false, ['TAKEN', 'CANCELLED', 'REPORTED'], drop]);
+});
+
+test('cloud link: after a long silence the server tells a lost connection from a stopped bridge', async () => {
+  const beat = at => writeFileSync(join(cloud, 'bridge.json'), JSON.stringify({ version: 1, state: 'READY', mock: true, job: null, updatedAt: new Date(at).toISOString() }), { mode: 0o600 });
+  const later = Date.now() + 3 * 60_000;
+  // Nothing about the job for three minutes. The link itself is silent, still reports, or does not exist as in local mode.
+  for (const [renewed, sealed, expected] of [[false, () => '', 'LINK_LOST'], [true, () => '', 'BRIDGE_STOPPED'], [false, undefined, 'BRIDGE_STOPPED']]) {
+    beat(Date.now());
+    assert.equal((await stage()).status, 201);
+    const { body: { id } } = await start();
+    writeFileSync(join(cloud, id, 'status.json'), JSON.stringify({ version: 1, job: id, seq: 5, mock: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), state: 'SHOWING', file: 0, until: null, outcome: null, reason: null,
+      files: [{ name: image.name, type: image.type, attached: 'YES', preview: 'SHOWN', notice: null, playback: null, playbackReason: null, discarded: 'NO' }], cleanup: { tabs: 'OPEN', lease: 'OPEN' } }), { mode: 0o600 });
+    if (renewed) beat(later);
+    const store = previews(process.env.POSTIZ_HARNESS724_LEDGER + '.cloud.loopback', cloud, true, () => later, sealed);
+    try {
+      const { status, reason } = await store.status('org', 'owner', id);
+      assert.deepEqual([status, reason, existsSync(join(cloud, id, 'cancel'))], ['FAILED', expected, true]);
+    } finally { store.close(); }
+  }
 });
 
 test('cloud link: changed, foreign, expired and repeated jobs are refused', async () => {

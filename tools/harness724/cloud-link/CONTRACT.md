@@ -50,7 +50,14 @@ Only known words, codes, numbers and times of a status leave the Mac.
 
 The link writes `cancel` for its open job as soon as it notices, at the latest after 20 s without an answer. The bridge then
 discards the preview, closes its tabs and ends the permission. After reconnecting, the link reports the result and does not
-continue the job. The panel then shows `LINK_LOST`, although the bridge itself only saw a `cancel`. A job lost before it arrived is never sent again and blocks new ones for up to 10 minutes.
+continue the job. A job lost before it arrived is never sent again and blocks new ones for up to 10 minutes.
+
+| What happened | Reason on the server |
+| --- | --- |
+| The connection broke or the link was ended, and the link wrote the `cancel` | `LINK_LOST`. The bridge only saw a `cancel`, so its own record on the Mac keeps `CANCELLED_BY_PANEL` |
+| The server had asked for the cancel, also if the connection broke after it | `CANCELLED_BY_PANEL` |
+| Two minutes without news of the job, and the link is silent too | `LINK_LOST`, decided by the server |
+| Two minutes without news of the job, but the link still reports | `BRIDGE_STOPPED` |
 
 New reasons before a file is given: `SIGNATURE_INVALID`, `OWNER_MISMATCH`, `TARGET_NOT_ALLOWED`, `REQUEST_REPLAYED`, `JOB_NOT_WRITTEN`. `LINK_LOST` can come at any time.
 `<dir>/cloud-link.jsonl` on the Mac records time, event, job number and code, no account, file name or key.
