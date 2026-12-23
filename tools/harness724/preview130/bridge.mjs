@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The owner's side of the panel preview. See CONTRACT.md. Runs as the ordinary Mac user, has no
 // rights of its own and never runs sudo: the owner approves each request in Terminal.
-//   node bridge.mjs watch --dir <folder> [--session-script <file>] [--app <folder>] [--look <s>]
+//   node bridge.mjs watch --dir <folder> [--session-script <file>] [--app <folder>] [--look <s>] [--foreground]
 //   node bridge.mjs run <job> --dir <folder> [same options]
 //   node bridge.mjs mock --dir <folder> [--scenario <name>] [--pace <ms>] | --list
 import { spawn } from 'node:child_process';
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { abandonedJobs, cancelled, checkDirectory, checkFiles, claim, firstStatus, HEARTBEAT_MS, JOB, readRequest, readStatus, statusWriter, waitingJobs, writeBridge } from './ipc.mjs';
 import { codeOf, conclude, preview, windDown } from './flow.mjs';
+import { chromeTab } from './foreground.mjs';
 import { APP, attach, checkScript, leaseStatus, openSession, privateFolder } from './session.mjs';
 
 const SELF = fileURLToPath(import.meta.url), FAKE = fileURLToPath(new URL('./fake-session.mjs', import.meta.url));
@@ -21,6 +22,15 @@ const quote = value => /^[A-Za-z0-9_./:=@-]+$/.test(value) ? value : "'" + Strin
 // The documented owner command, with every approved value in it.
 export const approvalCommand = scope => ['sudo', 'browser-assistants', 'upload-lease', 'approve', '--request', scope.requestId, '--session', scope.session, '--profile', scope.profile,
   '--origin', scope.origin, '--account', scope.account, '--minutes', String(scope.minutes), ...Object.entries(scope.files).flatMap(([name, hash]) => ['--file', name + '=' + hash])].map(quote).join(' ');
+
+// The owner's own Chrome. Only the outcome is printed, never a tab number.
+async function show(action, tabId, url) {
+  const slow = action === 'look' && setTimeout(say, 3000, 'macOS may be asking whether Google Chrome may be controlled. Please answer that window.');
+  const answer = await chromeTab(action, tabId, url);
+  clearTimeout(slow);
+  say(action === 'look' ? `Own tab found by macOS: ${answer}` : `Video tab brought to the front, once: ${answer}`);
+  return answer;
+}
 
 // What the guard needs if this process disappears. Lives in the private folder, not in the job.
 function keepLedger(folder, value) {
@@ -57,7 +67,7 @@ export async function runJob(options, job, signal) {
       watcher = spawn(process.execPath, [SELF, 'guard', folder], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
       watcher.on('error', () => {}); watcher.stdin.on('error', () => {}); watcher.unref();
     }
-    await preview({ request, call: session.call, report, ledger, halted, time, approval(scope, ms) {
+    await preview({ request, call: session.call, report, ledger, halted, time, foreground: options.foreground, approval(scope, ms) {
       say(`\nJob ${job}\nInstagram account ${scope.account} in Chrome profile ${scope.profile}, preview only.`);
       // A real-looking command for a fictional request would only confuse the owner.
       say(mock ? 'Mock: the approval comes by itself.\n' : `Approve within ${Math.round(ms / 60_000)} minutes in another Terminal window, or press Ctrl+C here:\n\n  ${approvalCommand(scope)}\n`);
@@ -124,10 +134,10 @@ export async function watch(options, signal) {
 async function main(argv) {
   const { values, positionals: [mode, job, ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
     dir: { type: 'string', default: process.env.POSTIZ_HARNESS724_PREVIEW130_DIR }, app: { type: 'string', default: APP }, 'session-script': { type: 'string' },
-    look: { type: 'string' }, scenario: { type: 'string', default: 'ok' }, pace: { type: 'string', default: '300' }, list: { type: 'boolean' } } });
+    look: { type: 'string' }, scenario: { type: 'string', default: 'ok' }, pace: { type: 'string', default: '300' }, list: { type: 'boolean' }, foreground: { type: 'boolean' } } });
   if (mode === 'guard') return guardJob(job);
   if (mode === 'mock' && values.list) { const { SCENARIOS } = await import('./fake-instagram.mjs'); for (const [name, text] of Object.entries(SCENARIOS)) say(name.padEnd(18) + text); return; }
-  if (!['watch', 'run', 'mock'].includes(mode) || rest.length || (mode === 'run') !== Boolean(job) || (job && !JOB.test(job))) throw new Error('Usage: bridge.mjs watch | run <job> | mock, with --dir <folder>. See CONTRACT.md.');
+  if (!['watch', 'run', 'mock'].includes(mode) || rest.length || (mode === 'run') !== Boolean(job) || (job && !JOB.test(job)) || (mode === 'mock' && values.foreground)) throw new Error('Usage: bridge.mjs watch | run <job> | mock, with --dir <folder>. See CONTRACT.md.');
   await checkDirectory(values.dir).catch(error => { throw new Error(`--dir must be an existing private folder (0700) of this user: ${error.code ?? error.message}`); });
   const seconds = Number(values.look ?? 20), pace = Number(values.pace);
   if (!(seconds >= 0 && seconds <= 120) || !(pace >= 1 && pace <= 5000)) throw new Error('--look is 0 to 120 seconds, --pace 1 to 5000 ms.');
@@ -144,7 +154,7 @@ async function main(argv) {
     let script;
     try { script = checkScript(values['session-script'] ?? join(values.app, 'scripts', 'preview-session.mjs')); }
     catch (error) { throw new Error(error.code === 'SESSION_SCRIPT_MISSING' ? 'preview-session.mjs was not found. The installed 1.3.0 app does not contain it: name the reviewed copy with --session-script.' : 'preview-session.mjs is not the reviewed 1.3.0 copy.'); }
-    options = { directory: values.dir, script, app: values.app, node, lease: [node, join(values.app, 'scripts', 'cli.mjs'), 'upload-lease', 'status'], time: { ...TIME, look: seconds * 1000 } };
+    options = { directory: values.dir, script, app: values.app, node, lease: [node, join(values.app, 'scripts', 'cli.mjs'), 'upload-lease', 'status'], time: { ...TIME, look: seconds * 1000 }, foreground: values.foreground ? show : null };
   }
 
   process.stdout.on('error', () => {}); // A closed Terminal window must not stop the cleanup.

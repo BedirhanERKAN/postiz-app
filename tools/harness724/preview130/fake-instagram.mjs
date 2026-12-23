@@ -37,6 +37,7 @@ const window_ = name => ({ role: 'dialog', name, tag: 'div' });
 const upload = accept => ({ role: 'textbox', name: '', tag: 'input', type: 'file', uploadTarget: true, accept, multiple: true });
 
 // store holds the permission, so a separate process can ask for it like the real owner command.
+// store.front() is the number of the tab in front, if a test brings one there.
 export function fakeInstagram({ scenario = 'ok', account, profile, store, log = () => {}, die = () => {} }) {
   const is = (...names) => names.includes(scenario);
   const browserId = randomUUID(), connectionId = randomUUID(), tabs = new Map(), used = new Set();
@@ -64,7 +65,7 @@ export function fakeInstagram({ scenario = 'ok', account, profile, store, log = 
   const own = args => tabs.get(args.profile === profile ? args.tabId : null) ?? fail('TAB_ACCESS_DENIED');
   const element = (tab, args) => { if (args.snapshotId !== tab.snapshotId) fail('STALE_SNAPSHOT'); return tab.seen.find(item => item.ref === args.ref) ?? fail('STALE_REFERENCE'); };
   const lease = () => { const now = store.read(); return now?.state === 'active' ? now : fail('UPLOAD_DENIED'); };
-  const status = () => { const now = store.read(); return now && ['pending', 'active'].includes(now.state) ? { state: now.state, requestId: now.scope.requestId, session: now.scope.session } : { state: 'none', last: now?.last ?? null }; };
+  const status = () => { const now = store.read(); return now && ['pending', 'active'].includes(now.state) ? { state: now.state, requestId: now.scope.requestId, session: now.scope.session, profile: now.scope.profile, origin: now.scope.origin, account: now.scope.account } : { state: 'none', last: now?.last ?? null }; };
   const revoke = () => { if (!is('permission-stuck')) store.write({ state: 'none', last: { requestId: scope()?.requestId, reason: 'revoked' } }); };
 
   const tools = {
@@ -95,6 +96,7 @@ export function fakeInstagram({ scenario = 'ok', account, profile, store, log = 
       tabs.set(tabId, { settings: url.endsWith('/edit/'), url: is('login') ? ORIGIN + '/accounts/login/' : url, step: 'home' });
       return { ...identity(tabId), owned: true, url };
     },
+    get_state(args) { const tab = own(args); return { ...identity(args.tabId), url: tab.url, active: store.front?.() === args.tabId, owned: true }; },
     snapshot(args) {
       const tab = own(args);
       if (is('session-dies') && tab.step === 'crop' && ++looks > 1) die();
@@ -125,7 +127,7 @@ export function fakeInstagram({ scenario = 'ok', account, profile, store, log = 
       const notice = tab.step === 'notice' ? 'confirmed' : 'absent';
       if (tab.step === 'notice') tab.step = 'crop';
       const watched = tab.watched = (tab.watched ?? 0) + 1;
-      const reason = tab.step !== 'crop' ? 'no_video' : is('never-visible') || (is('background-tab') && watched < 3) ? 'tab_hidden' : is('not-playing') ? 'not_advancing' : args.colors.includes('#ff00ff') ? 'colors_missing' : 'playing';
+      const reason = tab.step !== 'crop' ? 'no_video' : store.front?.() !== args.tabId && (is('never-visible') || (is('background-tab') && watched < 3)) ? 'tab_hidden' : is('not-playing') ? 'not_advancing' : args.colors.includes('#ff00ff') ? 'colors_missing' : 'playing';
       const moved = ['playing', 'colors_missing'].includes(reason) ? { frames: 60, advancedMs: 2400, clockMs: 2400 } : reason === 'not_advancing' ? { frames: 0, advancedMs: 0, clockMs: 0 } : {};
       return { ...identity(args.tabId), notice, playing: reason === 'playing', playback: { proved: reason === 'playing', reason, ...moved } };
     },

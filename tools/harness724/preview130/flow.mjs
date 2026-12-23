@@ -38,7 +38,8 @@ export const sameScope = (scope, { profile, account, files }) => scope?.profile 
 
 // `ledger` is what the cleanup needs to know: tabs opened and the permission asked for.
 // call(tool, args) reaches Harness, report writes status.json, approval(scope) tells the owner.
-export async function preview({ request, call, report, ledger, approval, halted, time }) {
+// foreground(action, tabId, url) is optional: it shows our own video tab once, see foreground.mjs.
+export async function preview({ request, call, report, ledger, approval, halted, time, foreground = null }) {
   const { profile, account, files } = request, own = `${ORIGIN}/${account}/`;
   const pause = async ms => { for (const end = Date.now() + ms; ;) { const code = await halted(); if (code) stop(code); const left = end - Date.now(); if (left <= 0) return; await new Promise(done => setTimeout(done, Math.min(left, 250))); } };
   const until = ms => new Date(Date.now() + ms).toISOString();
@@ -65,11 +66,17 @@ export async function preview({ request, call, report, ledger, approval, halted,
     return { items, url, snapshotId: page.snapshotId, cut: items.length >= MAX_ELEMENTS,
       identity: !links.length ? 'IDENTITY_UNKNOWN' : links.every(link => link.href === own) ? null : 'IDENTITY_MISMATCH' };
   }
+  // What Harness says about the tab now, and only if it is still the very tab this session opened.
+  async function mine(tab) {
+    const now = await call('get_state', { profile, tabId: tab.tabId });
+    return now.tabId === tab.tabId && now.owned === true && now.profile === profile && now.browserId === tab.browserId && now.connectionId === tab.connectionId && URL.canParse(now.url) ? now : null;
+  }
   const atHome = ({ url }) => url.origin === ORIGIN && (url.pathname === '/' || /^\/create\/[a-z]+\/?$/.test(url.pathname));
   const press = (tab, seen, item) => call('click', { profile, tabId: tab.tabId, snapshotId: seen.snapshotId, ref: item.ref });
 
   // A fresh load of the settings page names the account this Chrome profile uses right now.
-  async function identify() {
+  // With `find`, macOS must also find this tab by its number: better to fail here than with a file in the page.
+  async function identify(find = false) {
     await report.set({ state: 'CHECKING_ACCOUNT', until: null });
     const tab = await enter(SETTINGS);
     let reason;
@@ -78,6 +85,10 @@ export async function preview({ request, call, report, ledger, approval, halted,
       reason = url.origin === ORIGIN && url.pathname === new URL(SETTINGS).pathname ? identity : /login/.test(url.pathname) ? 'LOGIN_REQUIRED' : 'TARGET_PAGE_MISMATCH';
       if (!reason || ['IDENTITY_MISMATCH', 'LOGIN_REQUIRED'].includes(reason)) break;
       await pause(time.settle);
+    }
+    if (!reason && find) {
+      const now = await mine(tab);
+      if (!now || await foreground('look', tab.tabId, now.url) !== 'FOUND') reason = 'FOREGROUND_UNAVAILABLE';
     }
     await leave(tab);
     if (reason) stop(reason);
@@ -146,9 +157,24 @@ export async function preview({ request, call, report, ledger, approval, halted,
     return false;
   }
 
+  // Shows our video tab, once. Everything is proven right before it, by Harness: the permission is ours and
+  // active, the preview is open under the approved account, and the tab is the one this session opened.
+  async function bring(tab, raising) {
+    const lease = await call('upload_lease', { action: 'status' });
+    if (lease.state !== 'active' || !lease.requestId || lease.requestId !== ledger.lease.requestId || lease.profile !== profile || lease.origin !== ORIGIN || lease.account !== account) return false;
+    if (!cropped(await look(tab))) return false;
+    const before = await mine(tab);
+    if (!before || !atHome({ url: new URL(before.url) })) return false;
+    await pause(0);
+    raising(); // Whatever comes back, the owner's window is never changed a second time.
+    if (await foreground('show', tab.tabId, before.url) !== 'SHOWN') return false;
+    const after = await mine(tab);
+    return after?.active === true && after.url === before.url;
+  }
+
   // Harness itself presses the exact Reels notice, at most once for each tab, and watches the clip.
   async function watch(tab, index, colors) {
-    let notice = null, reply;
+    let notice = null, raised = !foreground, reply;
     for (const end = Date.now() + time.tab; ;) {
       reply = await call('preview_video', { profile, tabId: tab.tabId, colors: colors ?? NO_COLORS });
       if (notice !== 'confirmed') notice = ['absent', 'confirmed', 'still_open'].includes(reply.notice) ? reply.notice : null;
@@ -157,8 +183,10 @@ export async function preview({ request, call, report, ledger, approval, halted,
       const moved = frames >= 10 && advancedMs >= 1000 && clockMs >= 1000;
       const playback = colors ? reply.playing === true ? 'PROVEN' : 'NOT_PROVEN' : moved ? 'MOVING' : 'NOT_PROVEN';
       await report.file(index, { notice, playback, playbackReason: playback === 'PROVEN' ? null : reason });
-      // A tab in the background shows no video. Only the owner can bring it to the front.
+      // A tab in the background shows no video. Harness just checked the account link in it.
       if (notice === 'still_open' || playback !== 'NOT_PROVEN' || !['tab_hidden', 'not_loaded'].includes(reason) || Date.now() >= end) return playback;
+      if (!raised && reason === 'tab_hidden' && await bring(tab, () => { raised = true; })) { await pause(time.settle); continue; }
+      // Not shown, or covered again: from here on only the owner can bring it to the front.
       if (report.status.state !== 'AWAITING_TAB') await report.set({ state: 'AWAITING_TAB', until: new Date(end).toISOString() });
       await pause(time.tabPoll);
     }
@@ -204,7 +232,7 @@ export async function preview({ request, call, report, ledger, approval, halted,
   if (rules?.disabled !== false || rules.accessMode !== 'etkileşim') stop('PROFILE_READ_ONLY');
 
   // Before the owner is asked: a wrong account never reaches the approval.
-  await identify();
+  await identify(Boolean(foreground) && files.some(file => file.type === 'video/mp4'));
   await pause(0);
   ledger.lease = { requested: true, requestId: null }; await ledger.save();
   let answer;

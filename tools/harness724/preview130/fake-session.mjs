@@ -6,10 +6,11 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fakeInstagram } from './fake-instagram.mjs';
 
-const { H724_FAKE_STATE: state, H724_FAKE_SCENARIO: scenario, H724_FAKE_ACCOUNT: account, H724_FAKE_PROFILE: profile, H724_FAKE_LOG: log } = process.env;
+const { H724_FAKE_STATE: state, H724_FAKE_SCENARIO: scenario, H724_FAKE_ACCOUNT: account, H724_FAKE_PROFILE: profile, H724_FAKE_LOG: log, H724_FAKE_FRONT: front } = process.env;
 const [mode, folder] = process.argv.slice(2);
 const store = {
   read: () => existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')) : null,
+  front: () => front && existsSync(front) ? Number(readFileSync(front, 'utf8')) : null,
   write(value) { writeFileSync(state + '.tmp', JSON.stringify({ ...value, holder: process.pid })); renameSync(state + '.tmp', state); },
 };
 const line = value => JSON.stringify(value) + '\n';

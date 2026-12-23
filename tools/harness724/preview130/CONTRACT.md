@@ -119,6 +119,7 @@ A permission also ends by itself after 10 minutes.
 | `REQUEST_INVALID`, `REQUEST_EXPIRED`, `FILE_INVALID` | Wrong request, too old, or the file differs from the request |
 | `HARNESS_UNAVAILABLE`, `HARNESS_VERSION` | No connection, or gateway or extension is not 1.3.0. The extension must be reloaded by hand after an update |
 | `PROFILE_NOT_LISTED`, `PROFILE_READ_ONLY` | The Chrome profile is not connected, or the site policy forbids it |
+| `FOREGROUND_UNAVAILABLE` | Only with `--foreground`: macOS could not find the bridge's own tab in Chrome or may not control Chrome |
 | `LOGIN_REQUIRED`, `IDENTITY_UNKNOWN`, `IDENTITY_MISMATCH` | The signed-in account is missing, unclear or another one |
 | `APPROVAL_NOT_GIVEN`, `APPROVAL_SCOPE`, `LEASE_BUSY` | Not approved in 3 minutes or refused, scope differs, another permission is open |
 | `TARGET_PAGE_MISMATCH`, `COMPOSER_BLOCKED`, `COMPOSER_UNKNOWN`, `OTHER_FILE_FIELD`, `FILE_INPUT_UNKNOWN` | The page is not the expected one |
@@ -147,6 +148,8 @@ Needs Node 24.2 or later. `run <job>` handles one job instead. `--look` sets how
 open (0–120 s, default 20). The installed 1.3.0 app does **not** contain `preview-session.mjs`, so the
 reviewed copy has to be named. Only the released version is accepted (SHA-256 in `session.mjs`).
 
+With `--foreground` the bridge itself brings the tab of an MP4 to the front, see below. Without it the owner does.
+
 1. The bridge reads the account from a fresh Instagram settings page, before it asks for anything.
 2. It asks Harness for the 10-minute permission for exactly this profile, account and these files, and
    prints the `sudo browser-assistants upload-lease approve …` command. The owner runs it in another
@@ -160,6 +163,22 @@ Step 4 runs after every outcome, a cancel, Ctrl+C and a closed Terminal window. 
 a small guard process does it. If both are gone, the closed connection ends the permission within
 Harness, at the latest after 10 minutes, and the next `watch` marks the job as `BRIDGE_STOPPED`.
 An open permission of another session is never ended.
+
+### `--foreground`
+
+Harness 1.3.0 opens every tab in the background, also with `active: true`, unless the owner changes a setting for all
+tabs. This option leaves that setting alone. macOS shows the one tab through Chrome's own AppleScript commands
+(`foreground.applescript`): it makes the tab active, brings its window to the front and activates Chrome. It runs nothing in
+a page, presses no key and opens, closes or reloads nothing.
+
+- **Before the permission is asked for** the bridge lets macOS look for the settings tab it just opened, by its exact number
+  and address. If that fails, or macOS does not allow it, the job ends as `REFUSED` with `FOREGROUND_UNAVAILABLE`.
+- **Before the tab is shown** Harness has to confirm: the permission is active and has our request id, profile, site and account;
+  the crop step is open under that account; the tab is ours, in this profile and connection, on the Instagram home page. macOS
+  then needs exactly one tab with that number and the same address.
+- **Once for each video**, whatever the answer. If it does not work, or the owner goes to another tab, the state becomes
+  `AWAITING_TAB` as without the option. The proof stays the same: visible tab, time, frames and colours, measured by Harness.
+- The first time, macOS may ask whether the program that runs the bridge may control Google Chrome. Only the owner can answer.
 
 ## Mock for the panel side
 
@@ -175,7 +194,7 @@ approves by itself and sets `mock: true`. `ipc.mjs` has a reference for the pane
 ## Tests
 
 ```sh
-node --test tools/harness724/preview130/bridge.test.mjs
+node --test tools/harness724/preview130/bridge.test.mjs tools/harness724/preview130/foreground.test.mjs
 POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/preview130/real.test.mjs
 ```
 
@@ -186,7 +205,7 @@ private copy. jsdom stands in for Chrome, playback is simulated and the test use
 
 - Not tried on real Instagram or in a real Chrome. The names of the controls are the ones recorded before.
 - Instagram can read or send a file from the moment it is attached, also if it is discarded afterwards.
-- An MP4 is shown only while its tab is in front. The bridge never brings a tab to the front.
+- An MP4 is shown only while its tab is in front. Without `--foreground` the bridge never brings a tab to the front.
 - Without `colors` a playing clip is only `MOVING`: some video moved, not proven to be this one.
 - The panel gets no picture of the preview. The owner looks at the tab in Chrome.
 - Panel backend and bridge must run as the same Mac user on the same Mac. Other processes of that user

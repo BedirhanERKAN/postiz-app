@@ -55,12 +55,12 @@ function world(name, cases) {
       return { get text() { return run.text; }, stop };
     }
     // The same program inside the test, with shorter waits for the cases in which nobody comes.
-    function quick(t) {
+    function quick(t, foreground) {
       told = mac.did().length;
       const stop = new AbortController(), scopes = [];
       const lease = [process.execPath, join(root, 'scripts/cli.mjs'), 'upload-lease', 'status'];
       const done = watch({ directory: shared, script: join(root, 'scripts/preview-session.mjs'), app: root, node: process.execPath, lease, env: environment(),
-        time: { settle: 300, polls: 20, approval: 1000, tab: 5000, tabPoll: 500, look: 300 }, onApproval: scope => scopes.push(scope) }, stop.signal);
+        time: { settle: 300, polls: 20, approval: 1000, tab: 5000, tabPoll: 500, look: 300 }, foreground, onApproval: scope => scopes.push(scope) }, stop.signal);
       const end = () => { stop.abort(); return done; };
       t.after(end);
       return { scopes, stop: end };
@@ -227,6 +227,22 @@ describe('preview130, the whole way', { concurrency: 2 }, () => {
       });
       assert.deepEqual([result.status, result.videoVerified, result.reason], [expected.reason ? 'FAILED' : 'VERIFIED', expected.videoVerified, expected.reason], JSON.stringify(result));
       await run.stop(); await clean(['given-1-' + file.name, 'notice-ok', 'discarded']);
+    });
+
+    // As with --foreground, but the throwaway Chrome is not the one macOS would control. The numbers are Chrome's own.
+    test('the bridge shows its own video tab once, and nobody has to open it', async t => {
+      const asked = [], run = quick(t, async (action, tabId, url) => {
+        const tabs = (await mac().tabs()).filter(tab => tab.id === tabId);
+        asked.push([action, tabs.length, tabs[0]?.active, url]);
+        if (action === 'show') await mac().show(tabId);
+        return action === 'look' ? 'FOUND' : 'SHOWN';
+      });
+      await ready();
+      const result = await follow(await ask([clip]), () => { const scope = run.scopes.shift(); if (scope) mac().approve(scope); });
+      assert.deepEqual([result.status, result.videoVerified, result.reason], ['VERIFIED', true, undefined], JSON.stringify(result));
+      assert.deepEqual(asked, [['look', 1, false, 'https://www.instagram.com/accounts/edit/'], ['show', 1, false, 'https://www.instagram.com/']]);
+      assert.ok(!result.notices.some(text => /Open the new tab/.test(text)), result.notices.join('\n'));
+      await run.stop(); await clean(['given-1-' + clip.name, 'notice-ok', 'discarded']);
     });
   });
 });

@@ -11,7 +11,7 @@ import { CODE } from './ipc.mjs';
 export const APP = '/Library/Application Support/BrowserAssistants/app';
 // scripts/preview-session.mjs as released with 1.3.0. Its socket has no version of its own.
 export const SCRIPT_SHA256 = '331dad98812c85edaf01b75817bdf80ef6a75cf32fc90c0087f9d7902cc929f8';
-const TOOLS = ['health', 'upload_lease', 'list_tabs', 'new_tab', 'snapshot', 'click', 'upload_file', 'preview_video', 'close_tab'];
+const TOOLS = ['health', 'upload_lease', 'list_tabs', 'new_tab', 'get_state', 'snapshot', 'click', 'upload_file', 'preview_video', 'close_tab'];
 const PASS = ['HOME', 'BROWSER_ASSISTANTS_CLIENT', 'BROWSER_ASSISTANTS_UPLOAD_SOCKET'];
 
 const failure = code => Object.assign(new Error(code), { code });

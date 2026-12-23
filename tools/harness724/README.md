@@ -403,10 +403,11 @@ closed and the permission ended.
 2. Start the panel with the installed app as `POSTIZ_HARNESS724_SCHEMA_ROOT` and its `runtime/node` as
    `POSTIZ_HARNESS724_NODE`: `stack.sh up <instagram name>` without `H724_RIG`, or `panel.sh local` with
    `POSTIZ_HARNESS724_PANEL_INSTAGRAM` and `POSTIZ_HARNESS724_PREVIEW130_DIR`.
-3. Start the bridge in a Terminal window as in CONTRACT.md, with the reviewed `preview-session.mjs`.
+3. Start the bridge in a Terminal window as in CONTRACT.md, with the reviewed `preview-session.mjs`. With `--foreground`
+   it shows the tab of an MP4 by itself, once.
 4. In the panel read the Instagram account, select channel, profile, account and files, compare and tick.
 5. Compare the command the bridge prints with the panel and run it in a second window within 3 minutes.
-6. Stay in Chrome. When the panel asks for it, about a minute after the approval, open the new tab in the `Browser Assistants` group.
+6. Stay in Chrome. Without `--foreground`, when the panel asks for it, about a minute after the approval, open the new tab in the `Browser Assistants` group.
 7. The panel must show `confirmed` for every file. Check that no composer, draft or tab is left, and that
    `browser-assistants upload-lease status` shows `none` again. After any other result stop and do not repeat.
 
