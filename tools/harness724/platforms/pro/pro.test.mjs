@@ -52,7 +52,7 @@ test('linkedin opens the composer with its button when there is no link', async 
 for (const [platform, is, reason, files = []] of [
   ['x', 'login', 'LOGIN_REQUIRED'], ['x', 'wrong-account', 'IDENTITY_MISMATCH'], ['x', 'no-identity', 'IDENTITY_UNKNOWN'], ['x', 'domain-denied', 'DOMAIN_DENIED'],
   ['x', 'read-only', 'PROFILE_READ_ONLY'], ['x', 'old-extension', 'HARNESS_VERSION'], ['x', 'no-grant', 'UPLOAD_NOT_PERMITTED', [PNG]], ['x', 'traffic-on', 'UPLOAD_NOT_PERMITTED', [PNG]],
-  ['linkedin', 'login', 'LOGIN_REQUIRED'], ['linkedin', 'not-admin', 'IDENTITY_MISMATCH'], ['linkedin', 'other-page', 'COMPOSER_UNKNOWN'], ['linkedin', 'other-actor', 'IDENTITY_UNKNOWN'],
+  ['linkedin', 'login', 'LOGIN_REQUIRED'], ['linkedin', 'not-admin', 'IDENTITY_MISMATCH'], ['linkedin', 'other-page', 'COMPOSER_UNKNOWN'], ['linkedin', 'other-actor', 'IDENTITY_UNKNOWN'], ['linkedin', 'similar-page', 'IDENTITY_UNKNOWN'], ['linkedin', 'member-of-page', 'IDENTITY_UNKNOWN'],
   ['linkedin', 'old-draft', 'COMPOSER_NOT_EMPTY'], ['linkedin', 'preview-session', 'PREVIEW_ONLY'], ['linkedin', 'upload-denied', 'UPLOAD_DENIED', [PNG]], ['linkedin', 'no-grant', 'UPLOAD_NOT_PERMITTED', [MP4]],
 ]) test(`${platform} ${is} stops before anything is given`, async () => {
   const { driver, result } = await run(platform, is, { files });
@@ -93,7 +93,7 @@ test('a wrong request never reaches the driver', async () => {
   const x = { ...post.x, text }, bad = [
     [{ ...x, platform: 'facebook' }, 'PLATFORM_UNSUPPORTED'], [undefined, 'PLATFORM_UNSUPPORTED'], [{ ...x, platform: 'constructor' }, 'PLATFORM_UNSUPPORTED'], [{ ...x, account: 'a/b' }, 'REQUEST_INVALID'], [{ ...x, profile: '' }, 'REQUEST_INVALID'],
     [{ ...post.linkedin, text, account: 'kurgu-kahve' }, 'REQUEST_INVALID'], [{ ...post.linkedin, text, accountName: undefined }, 'REQUEST_INVALID'],
-    [{ ...x, text: 'a\u202eb' }, 'TEXT_INVALID'], [{ ...x, text: 5 }, 'TEXT_INVALID'], [{ ...x, text: 'a'.repeat(281) }, 'TEXT_TOO_LONG'], [{ ...x, text: '🙂'.repeat(141) }, 'TEXT_TOO_LONG'], [{ ...post.linkedin, text: 'a'.repeat(2001) }, 'TEXT_TOO_LONG'],
+    [{ ...x, text: 'a\u202eb' }, 'TEXT_INVALID'], [{ ...x, text: 5 }, 'TEXT_INVALID'], [{ ...x, text: 'a\n' }, 'TEXT_INVALID'], [{ ...x, text: 'a'.repeat(281) }, 'TEXT_TOO_LONG'], [{ ...x, text: '🙂'.repeat(141) }, 'TEXT_TOO_LONG'], [{ ...post.linkedin, text: 'a'.repeat(2001) }, 'TEXT_TOO_LONG'],
     [{ ...x, hashtags: ['iki kelime'] }, 'HASHTAG_INVALID'], [{ ...x, hashtags: ['123'] }, 'HASHTAG_INVALID'], [{ ...x, text: ' ' }, 'POST_EMPTY'],
     [{ ...x, files: [PNG, MP4] }, 'MEDIA_MIX_UNSUPPORTED'], [{ ...x, files: [PNG, PNG] }, 'FILE_INVALID'], [{ ...x, files: [file('../a.png', 'image/png')] }, 'FILE_INVALID'], [{ ...x, files: [file('a.png', 'video/mp4')] }, 'FILE_INVALID'],
     [{ ...x, files: [{ ...PNG, size: 6 * 1024 * 1024 }] }, 'FILE_INVALID'], [{ ...x, files: [{ ...PNG, sha256: 'x' }] }, 'FILE_INVALID'], [{ ...x, files: [null] }, 'FILE_INVALID'],

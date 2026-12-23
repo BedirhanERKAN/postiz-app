@@ -4,7 +4,8 @@
 LinkedIn company page or an X account, in the owner's own Chrome through Browser Assistants. It stops on the last screen
 with the publish button visible and **not pressed**. The owner looks at the tab and decides.
 
-It uses no social platform API, no Playwright, no cookies and no Postiz service, database or queue. Nothing calls it yet.
+It uses no social platform API, no Playwright, no cookies and no Postiz service, database or queue. `driver.mjs` connects it to the real
+Browser Assistants, held to one approved job.
 
 **Not tried on real LinkedIn or X.** The page addresses, labels and window structure below are assumptions until the
 supervised Mac test. A page that looks different ends with a reason and is not guessed at.
@@ -17,13 +18,46 @@ supervised Mac test. A page that looks different ends with a reason and is not g
 ```
 
 - `platform`: `linkedin` (company pages only) or `x`. For X, `account` is the handle without `@` and `accountName` is not used.
-- `text` is trimmed. Hashtags that are not in it yet follow after an empty line.
+- `text` may not begin or end with a space or an empty line, because nothing is trimmed. Hashtags that are not in it yet follow after
+  an empty line. A driver that compares the text with an approved one needs them in `text` already.
+- LinkedIn company pages and personal profiles are kept apart: `account` has to be the page number, a profile name is refused, and the button
+  that says who posts must carry exactly `accountName`. A page whose name only begins the same, or the admin's own profile, ends as `IDENTITY_UNKNOWN`.
 - X: 280 weighted characters. LinkedIn: 2000, because Harness compares no more than that (LinkedIn itself allows 3000).
 - Up to four PNG/JPEG, or one MP4, 5 MiB together. The names are those of the files staged for Harness.
 - `sha256` is only checked for its form. Harness compares the file with the digest **in the owner's rule**, so the caller
   must make sure that both are the same.
 
-## Driver
+## Real driver
+
+```js
+import { openDriver } from './driver.mjs';
+const permit = { test: true, platform: 'x', profile: '…', origin: 'https://x.com', account: '…', text: '…', files: [ … ], expiresAt: '<ISO time, at most 10 minutes ahead>' };
+const driver = await openDriver({ permit, app, node, signal });   // app: folder of Browser Assistants 1.3 or 1.4
+try {
+  const result = await prepare(driver, permit);                   // LinkedIn also needs accountName
+  if (result.outcome === 'READY') { driver.seal(); /* the owner looks at the tab */ }
+} finally { await driver.close(); }                               // { tabs: 'CLOSED' | 'UNVERIFIED' }
+```
+
+It starts the ordinary, unchanged `server/stdio.mjs`. The permit is copied once and any other field is refused. On top of what
+Harness and the owner's policy allow, the driver holds every call to it, whatever the adapter asks for:
+
+| Locked | How |
+| --- | --- |
+| Profile, tab | Only this Chrome profile and only tabs this job opened, with unchanged browser and connection |
+| Origin | Only the few exact addresses of `addresses()` |
+| Account | X: `/home` must have named the account before the text or a file, and another account blocks the job for good. LinkedIn: only below the admin address of this page number |
+| File | Name, size and SHA-256 of the staged copy are compared right before it is given, once. Harness compares it with the owner's rule as well |
+| Text | Exactly the approved text, once |
+| Time | At most 10 minutes, also if the clock is changed. Then `APPROVAL_EXPIRED` for everything but closing |
+| Last screen | Only the buttons listed below, from the last snapshot. After `seal()` only looking and closing |
+
+`close()` closes every tab of the session, so call it when the owner has finished looking. `controls()` returns the names of the last window's controls,
+to correct an unknown label after a pilot. They can hold account names: show them only on the owner's own screen.
+
+The driver of the panel (`preview130/final.mjs`) can be used instead. `prepare` is the same for both.
+
+## Driver contract
 
 ```js
 {
@@ -100,9 +134,9 @@ Start with text only, then one picture, then one video.
 ## Tests
 
 ```sh
-node --test tools/harness724/platforms/pro/pro.test.mjs
-POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/platforms/pro/real.test.mjs
+node --test tools/harness724/platforms/pro/pro.test.mjs tools/harness724/platforms/pro/driver.test.mjs
+POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/platforms/pro/real.test.mjs tools/harness724/platforms/pro/gateway.test.mjs
 ```
 
-The first one uses `fake-driver.mjs` alone. The second one checks every call against the real tool schemas and runs the real page script
-of Browser Assistants on two fictional pages in jsdom. The gateway, the owner's rules and Chrome are not part of either.
+The first two use `fake-driver.mjs` alone. `real.test.mjs` adds the real tool schemas and page script. `gateway.test.mjs` runs `openDriver` against a real
+gateway process, stdio session, owner's rule file and staged file in a private folder. Chrome is always jsdom with fictional pages.

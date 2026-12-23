@@ -49,7 +49,7 @@ export function fakeDriver({ is = 'ok', profile = 'Deneme', account = 'kurgu_x',
     }
     const page = [button('Ben'), ...(tab.step === 'dashboard' && is !== 'start-button' ? [link(t('Gönderi oluştur', 'Create post'), `https://www.linkedin.com/company/${is === 'other-page' ? '999' : PAGE}/admin/page-posts/published/?share=true`)] : []),
       ...(is === 'start-button' ? [button('Gönderi başlat')] : [])];
-    const actor = button(`${is === 'other-actor' ? 'Ada Kurgu' : pageName} ${t('Herkese açık olarak yayınla', 'Post to Anyone')}`), window_ = { role: 'dialog', name: '', tag: 'div' };
+    const actor = button(`${is === 'other-actor' ? 'Ada Kurgu' : is === 'similar-page' ? pageName + ' Ankara' : is === 'member-of-page' ? 'Ada Kurgu ' + pageName : pageName} ${t('Herkese açık olarak yayınla', 'Post to Anyone')}`), window_ = { role: 'dialog', name: '', tag: 'div' };
     if (tab.step === 'compose') return [...page, window_, button('Kapat'), actor, editor('İçerik oluşturmak için metin düzenleyici'),
       ...(is !== 'media-hidden' && tab.files.length ? [button(t('Medyayı düzenle', 'Edit media')), button(t('Medyayı kaldır', 'Remove media'))] : []),
       button(t('Medya ekle', 'Add media')), button('Gönderiyi zamanla'), button(t('Yayınla', 'Post'), { disabled: !complete || is === 'button-off' })];
