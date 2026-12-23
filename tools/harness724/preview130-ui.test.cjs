@@ -87,11 +87,16 @@ afterEach(async () => {
 });
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// The panel locks its fields while it works. A slow computer gets the time it needs, and a wait that never ends is left to the test.
+async function settled(check = () => !control('Postiz channel')?.disabled, ms = 4000) {
+  for (const end = Date.now() + ms; !check() && Date.now() < end;) await act(async () => pause(10));
+}
 async function open() {
   box = document.body.appendChild(document.createElement('div'));
   root = createRoot(box);
   await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } }, createElement(InventoryComponent, { profiles: ['Test', 'Other'] }))));
   await act(async () => pause(20));
+  await settled(() => control('Postiz channel')?.options.length > 1, 1000);
 }
 async function until(check, message) {
   for (let round = 0; round < 80; round++) {
@@ -106,9 +111,7 @@ const control = text => label(text)?.querySelector('select, input');
 const options = text => [...control(text).options].map(item => item.value).filter(Boolean);
 const button = text => [...box.querySelectorAll('button')].find(item => item.textContent === text || item.getAttribute('aria-label') === text);
 const tick = () => [...box.querySelectorAll('label')].find(item => item.textContent.includes('I compared the channel')).querySelector('input');
-// The panel disables its choices while it reads files or waits for an answer. A fixed pause is too short on a busy computer.
-const idle = async () => { for (let round = 0; round < 80 && control('Postiz channel')?.disabled; round++) await act(async () => pause(50)); };
-const press = async item => { await act(async () => { item.click(); await pause(10); }); await idle(); };
+const press = async item => { await act(async () => { item.click(); await pause(10); }); await settled(); };
 const choose = (text, value) => act(async () => {
   const item = control(text);
   Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(item, value);
@@ -119,9 +122,9 @@ const add = async (...files) => {
   await act(async () => {
     Object.defineProperty(picker(), 'files', { configurable: true, value: files });
     picker().dispatchEvent(new window.Event('change', { bubbles: true }));
-    await pause(20);
+    await pause(80);
   });
-  await idle();
+  await settled();
 };
 async function ready(...files) {
   await open();
