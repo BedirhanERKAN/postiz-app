@@ -3,7 +3,8 @@
 Lets the owner's Postiz on a server ask for the same preview as [preview130](../preview130/CONTRACT.md) on the owner's Mac.
 Off by default. `offline` and `local` mode are unchanged: local mode still needs macOS and a direct loopback request.
 
-**State: tested offline only. No real SSH connection, server, Chrome or Instagram has been used with it.**
+**State: this version was tested offline. An earlier one (`9a9eb3a`, before the panel page) passed a synthetic test over real SSH with a
+simulated browser, see issue #9 of this repository. No real Chrome, Instagram, account or production server has been used with it.**
 
 ```
 cloud: panel ── API ── private folder ── end.mjs  <══ SSH, opened by the Mac ══  link.mjs ── private folder ── bridge.mjs ── Chrome :Mac
@@ -49,9 +50,9 @@ Only known words, codes, numbers and times of a status leave the Mac.
 
 The link writes `cancel` for its open job as soon as it notices, at the latest after 20 s without an answer. The bridge then
 discards the preview, closes its tabs and ends the permission. After reconnecting, the link reports the result and does not
-continue the job. A job lost before it arrived is never sent again and blocks new ones for up to 10 minutes.
+continue the job. The panel then shows `LINK_LOST`, although the bridge itself only saw a `cancel`. A job lost before it arrived is never sent again and blocks new ones for up to 10 minutes.
 
-New reasons, all before a file is given: `SIGNATURE_INVALID`, `OWNER_MISMATCH`, `TARGET_NOT_ALLOWED`, `REQUEST_REPLAYED`, `LINK_LOST`, `JOB_NOT_WRITTEN`.
+New reasons before a file is given: `SIGNATURE_INVALID`, `OWNER_MISMATCH`, `TARGET_NOT_ALLOWED`, `REQUEST_REPLAYED`, `JOB_NOT_WRITTEN`. `LINK_LOST` can come at any time.
 `<dir>/cloud-link.jsonl` on the Mac records time, event, job number and code, no account, file name or key.
 
 ## Setup, only after the owner's separate approval
@@ -103,7 +104,7 @@ node tools/harness724/cloud-link/link.mjs run --config /private/link.json      #
 
 ## Rehearsal over real SSH with the fictional account
 
-Tests the real SSH connection and nothing else. The server runs `panel.sh cloud`: the real page and routes without a Postiz database,
+Tests the page over a real SSH connection with the restricted key, and nothing else. The server runs `panel.sh cloud`: the real page and routes without a Postiz database,
 login or social account. It knows one channel, the fictional `kurgu.kahve` in the fictional profile `Test`, and accepts only a test
 bridge. The Mac runs `bridge.mjs mock`. No Chrome, Browser Assistants, `sudo`, upload permission or Instagram is involved.
 Use a staging server and a user of its own there, without other rights. Every key below is new and used for nothing else.
@@ -166,7 +167,7 @@ echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAA
 | Do | Expect |
 | --- | --- |
 | Preview the picture, wait about a minute | `Image preview: confirmed`, `Nothing was shared`, `Test run without Chrome` |
-| Start another one, press Ctrl+C in the link window while the page says `Working in Chrome` | The bridge window ends the job as `CANCELLED_BY_PANEL (tabs CLOSED, permission ENDED)`. Start the link again: the page shows a stopped preview, not a success |
+| Start another one, press Ctrl+C in the link window while the page says `Working in Chrome` | The bridge window ends the job as `CANCELLED_BY_PANEL (tabs CLOSED, permission ENDED)`. Start the link again within two minutes: the page says that the connection to your Mac broke or was ended there |
 | Stop the link, wait 20 s, try once more | `Your Mac is not connected`, and no new folder in `previews` |
 | Restart the bridge with `--scenario wrong-account`, start the link, try once more | `Refused. No file was given to the site.` |
 

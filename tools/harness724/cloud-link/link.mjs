@@ -128,6 +128,8 @@ export async function runLink({ config, dial = () => overSsh(config.ssh), signal
         if (signal.aborted) refuse('LINK_LOST');
         const own = await readStatus(directory, job);
         const status = own ? outgoing(own) : await exists(join(directory, job, 'request.json')) ? null : await refusal(job, 'LINK_LOST');
+        // The bridge only sees a "cancel" file. Whether the panel or the broken connection wrote it is known here.
+        if (status?.reason === 'CANCELLED_BY_PANEL' && await exists(join(directory, job, 'lost'))) status.reason = 'LINK_LOST';
         const { cancel } = await call('status', { job, status, bridge: await bridge() });
         if (status?.state === 'DONE') { await mark(job, 'reported'); await note('REPORTED', job, status.reason ?? status.outcome); return; }
         if (cancel === true && !await exists(join(directory, job, 'cancel'))) { await cancelJob(directory, job); await note('CANCELLED', job); }
@@ -137,7 +139,7 @@ export async function runLink({ config, dial = () => overSsh(config.ssh), signal
   }
   async function stop(job) {
     if (await exists(join(directory, job, 'cancel')) || (await readStatus(directory, job))?.state === 'DONE') return;
-    await cancelJob(directory, job); await note('LINK_LOST', job);
+    await cancelJob(directory, job); await mark(job, 'lost'); await note('LINK_LOST', job);
   }
   async function unreported() {
     const jobs = [];

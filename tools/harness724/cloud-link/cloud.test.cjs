@@ -122,7 +122,8 @@ test('cloud link: a lost connection discards the open preview, ends the permissi
   dials.at(-1).kill('SIGKILL');
   await until('cleanup', () => local(id)?.state === 'DONE');
   assert.deepEqual([local(id).outcome, local(id).cleanup, local(id).files[0].discarded], ['CANCELLED', { tabs: 'CLOSED', lease: 'ENDED' }, 'CONFIRMED']);
-  assert.deepEqual([(await final(id)).status, dials.length > 1], ['FAILED', true]);
+  const { status, reason } = await final(id);
+  assert.deepEqual([status, reason, dials.length > 1], ['FAILED', 'LINK_LOST', true]);
 });
 
 test('cloud link: changed, foreign, expired and repeated jobs are refused', async () => {

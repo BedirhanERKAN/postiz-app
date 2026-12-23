@@ -313,9 +313,9 @@ const cloudReasons: Record<string, string> = {
   SIGNATURE_INVALID: 'Your Mac could not prove that the request came from this server. Compare the signing key on both sides.',
   OWNER_MISMATCH: 'Your Mac belongs to another Postiz user.',
   REQUEST_REPLAYED: 'Your Mac already had this request. Nothing was repeated.',
-  LINK_LOST: 'The connection to your Mac broke before the files had arrived.',
+  LINK_LOST: 'The connection to your Mac broke or was ended there, so this preview was stopped.',
   JOB_NOT_WRITTEN: 'Your Mac could not save the request.',
-  CANCELLED_BY_PANEL: 'The preview was stopped, for example because the connection to your Mac broke.',
+  CANCELLED_BY_PANEL: 'This server stopped the preview.',
 };
 const reasonText = (code: string, cloud?: boolean) => (cloud ? cloudReasons[code] : undefined) ?? runReasons[code];
 // Texts of the panel and of the backend name the Mac they run on. A server is not that Mac.
