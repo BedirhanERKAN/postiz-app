@@ -23,7 +23,8 @@ export function panelSource() {
 
 export async function build(source = panelSource()) {
   const modules = join(root, 'node_modules');
-  const result = need('esbuild').buildSync({
+  const esbuild = need('esbuild');
+  const result = esbuild.buildSync({
     entryPoints: [join(here, 'entry.jsx')], bundle: true, write: false, metafile: true, minify: true, platform: 'browser', format: 'iife', target: 'es2022',
     charset: 'utf8', legalComments: 'none', logLevel: 'silent', absWorkingDir: root, define: { 'process.env.NODE_ENV': '"production"' },
     // One React for both checkouts. Any other @gitroom helper stops the build instead of being faked.
@@ -31,6 +32,8 @@ export async function build(source = panelSource()) {
       react: join(modules, 'react'), 'react-dom': join(modules, 'react-dom'), swr: join(modules, 'swr') },
     tsconfigRaw: { compilerOptions: { jsx: 'react-jsx' } },
   });
+  // Its helper process would otherwise stay for as long as the panel runs.
+  await esbuild.stop();
   const styles = await need('postcss')([need('tailwindcss')({ content: [join(source, component), join(here, 'entry.jsx')] })]).process(
     readFileSync(join(here, 'panel.css'), 'utf8'), { from: undefined });
   return { script: result.outputFiles[0].text, style: styles.css, inputs: Object.keys(result.metafile.inputs),
