@@ -383,6 +383,10 @@ bash tools/harness724/stack/stack.sh down
 While it runs, `stack.sh connect <instagram name>` starts only the backend again with the settings of now, for
 example to change from the rig to the installed Browser Assistants.
 
+Real and fictional targets stay apart. The rig uses `ledger/rig.sqlite` and `preview130-rig`, the installed Browser
+Assistants `ledger/live.sqlite` and `preview130`. The channel you do not connect to is switched off in the disposable
+database and shown as "Not in use: <name>".
+
 Build the backend first, from `apps/backend`:
 `nest build --path ../../tools/harness724/stack/tsconfig.backend.json`. Next.js takes about 3 GB of memory.
 Nothing is deleted. The data stays in `H724_STACK_HOME` and the compiled pages in `apps/frontend/.next`.

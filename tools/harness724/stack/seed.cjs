@@ -1,5 +1,6 @@
 // Fills the disposable database: one local user, who becomes the Harness owner, and one Instagram channel without any
-// credential. Prints the owner's id. Runs again without making a second copy.
+// credential. Prints the owner's id. Runs again without making a second copy. Any other test channel is switched off and
+// named as such, so that a fictional account never stands next to a real one as an equal.
 const { PrismaClient } = require('@prisma/client');
 const { readFileSync } = require('node:fs');
 
@@ -21,6 +22,8 @@ const db = new PrismaClient();
   const internalId = 'harness724-' + handle;
   await db.integration.upsert({ where: { organizationId_internalId: { organizationId: owner.organizationId, internalId } },
     create: { ...channel, internalId, organizationId: owner.organizationId }, update: channel });
+  const others = await db.integration.findMany({ where: { organizationId: owner.organizationId, internalId: { startsWith: 'harness724-', not: internalId } } });
+  for (const { id, profile } of others) await db.integration.update({ where: { id }, data: { disabled: true, name: 'Not in use: ' + profile } });
   process.stdout.write(owner.userId);
 })().catch(error => {
   process.stderr.write(error.message + '\n');

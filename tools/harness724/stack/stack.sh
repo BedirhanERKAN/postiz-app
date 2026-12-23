@@ -7,6 +7,7 @@
 # Settings: H724_STACK_HOME (new private folder), H724_TOOLS (folder with tools/temporal/temporal),
 # POSTIZ_HARNESS724_SCHEMA_ROOT and POSTIZ_HARNESS724_NODE (Browser Assistants 1.3.0 and its Node).
 # H724_RIG=<rig folder> uses the offline rig of rig130.mjs. Without it the owner's installed service and Chrome are used.
+# The two never share a ledger or a bridge folder, and connecting to one switches off the test channel of the other.
 # Nothing is deleted. Secrets are made here at random, stay in H724_STACK_HOME/secrets (0600) and are never printed.
 set -euo pipefail
 umask 077
@@ -14,7 +15,7 @@ umask 077
 D="$H724_STACK_HOME"; SRC="$(cd "$(dirname "$0")/../../.." && pwd)"
 NODE="$(command -v node)"; PGBIN="${H724_PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"; REDIS="${H724_REDIS:-/opt/homebrew/bin/redis-server}"
 WEB="${H724_WEB_PORT:-4734}"; API=$((WEB - 1000)); PG=$((WEB + 51000)); RD=$((WEB + 52000)); TP=$((WEB + 53000)); SITE=postiz130.localhost
-mkdir -p "$D"/{run,logs,secrets,cache,home,uploads,handoff,ledger,preview130}
+mkdir -p "$D"/{run,logs,secrets,cache,home,uploads,handoff,ledger,preview130,preview130-rig}
 for name in pg redis jwt login; do [ -s "$D/secrets/$name" ] || /usr/bin/openssl rand -hex 24 > "$D/secrets/$name"; done
 
 busy() { /usr/sbin/lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
@@ -43,11 +44,14 @@ down() {
 }
 
 # The stdio client finds its private client file through HOME: the rig's own, or the owner's.
-harness() { if [ -n "${H724_RIG:-}" ]; then rig=(HOME="$H724_RIG" POSTIZ_HARNESS724_UPLOAD_SOCKET="$H724_RIG/run/s" ${H724_RIG_ENV:-}); else rig=(HOME="$HOME"); fi; }
+harness() {
+  if [ -n "${H724_RIG:-}" ]; then rig=(HOME="$H724_RIG" POSTIZ_HARNESS724_UPLOAD_SOCKET="$H724_RIG/run/s" ${H724_RIG_ENV:-}); ledger="$D/ledger/rig.sqlite"; bridge="$D/preview130-rig"
+  else rig=(HOME="$HOME"); ledger="$D/ledger/live.sqlite"; bridge="$D/preview130"; fi
+}
 backend() { spawn backend "$SRC/apps/backend" app "${rig[@]}" USER="${USER:-}" LOGNAME="${USER:-}" PORT=$API DISABLE_REGISTRATION="$1" \
   POSTIZ_HARNESS724_MODE=local POSTIZ_HARNESS724_OWNER="$2" POSTIZ_HARNESS724_SCHEMA_ROOT="$POSTIZ_HARNESS724_SCHEMA_ROOT" \
-  POSTIZ_HARNESS724_NODE="$POSTIZ_HARNESS724_NODE" POSTIZ_HARNESS724_LEDGER="$D/ledger/runs.sqlite" POSTIZ_HARNESS724_HANDOFF="$D/handoff" \
-  POSTIZ_HARNESS724_PREVIEW130_DIR="$D/preview130" \
+  POSTIZ_HARNESS724_NODE="$POSTIZ_HARNESS724_NODE" POSTIZ_HARNESS724_LEDGER="$ledger" POSTIZ_HARNESS724_HANDOFF="$D/handoff" \
+  POSTIZ_HARNESS724_PREVIEW130_DIR="$bridge" \
   "$NODE" --require "$SRC/tools/harness724/stack/guard.cjs" --experimental-require-module ./dist/apps/backend/src/main.js; wait_port $API 180 backend; }
 # Adds the channel to the disposable database and starts the backend again for the Browser Assistants named now.
 connect() {
@@ -83,7 +87,7 @@ up() {
     "$NODE" "$SRC/node_modules/next/dist/bin/next" dev ${H724_NEXT_FLAGS:-} -H 127.0.0.1 -p $WEB
   wait_port $WEB 120 frontend
   echo "Ready: http://$SITE:$WEB/harness724 ($([ -n "${H724_RIG:-}" ] && echo "offline rig" || echo "installed Browser Assistants"))"
-  echo "Bridge folder: $D/preview130"
+  echo "Bridge folder: $bridge"
 }
 
 # Lets Next.js compile the three pages before a browser waits for them, one after another to spare memory.
@@ -119,4 +123,4 @@ panel() {
   "$orca" wait --page "$page" --text "Managed accounts" --timeout 60000 --json >/dev/null && echo "The panel is open in Orca, page $page"
 }
 
-case "${1:-}" in up) up "${2:-}";; connect) busy $PG && busy $API || { echo "Not running." >&2; exit 1; }; connect "${2:?Give the Instagram name of the test channel}"; echo "Connected to $([ -n "${H724_RIG:-}" ] && echo "the offline rig" || echo "the installed Browser Assistants").";; warm) warm;; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | connect <instagram name> | open | down" >&2; exit 2;; esac
+case "${1:-}" in up) up "${2:-}";; connect) busy $PG && busy $API || { echo "Not running." >&2; exit 1; }; connect "${2:?Give the Instagram name of the test channel}"; echo "Connected to $([ -n "${H724_RIG:-}" ] && echo "the offline rig" || echo "the installed Browser Assistants"). Bridge folder: $bridge";; warm) warm;; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | connect <instagram name> | open | down" >&2; exit 2;; esac
