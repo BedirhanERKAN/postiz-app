@@ -1,16 +1,14 @@
 #!/usr/bin/env node
-// One supervised pilot: the adapter in index.mjs over a real Browser Assistants session, locked to one approved scope.
-//   node pilot.mjs show <scope.json>                         prints the scope and its digest, opens nothing
-//   node pilot.mjs run <scope.json> --approve <digest>       up to the last screen, once for each scope file
-// It has no rights of its own. The file needs the owner's entry in the Browser Assistants policy, and without it the job
-// stops. The lock here only narrows that. See README.md.
+// The adapter in index.mjs over a real Browser Assistants session, locked to one scope. For the tests and as a library.
+//   node pilot.mjs show <scope.json>     prints the scope and its digest, opens nothing
+// There is no live command here: a real pilot goes through the shared bridge and the owner's approval there. This has no
+// rights of its own. Without the owner's entry in the Browser Assistants policy it stops, and the lock only narrows that.
 import { createHash } from 'node:crypto';
-import { constants, writeFileSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
 import { codeOf, ORIGIN, plainName, stop } from '../../preview130/flow.mjs';
 import { APP, childEnv } from '../../preview130/session.mjs';
 import { DIAGNOSIS, MAX_NEXT, prepare, PRESS, squash, SUITE, TIME } from './index.mjs';
@@ -186,21 +184,11 @@ export async function pilot({ scope: value, approval, session, uploads, halted, 
   try { return await prepare(driver, { test: true, ...input, file: { name: file.name, type: file.type } }); } finally { driver.seal(); }
 }
 
-async function main([mode, path, ...rest]) {
-  const { values } = parseArgs({ args: rest, options: { approve: { type: 'string' }, app: { type: 'string', default: APP } } });
-  if (!['show', 'run'].includes(mode) || !path) throw new Error('Usage: pilot.mjs show <scope.json> | run <scope.json> --approve <digest> [--app <folder>]');
+// The digest is no secret, so repeating it here would not prove the owner's approval. The shared bridge has that approval.
+async function main([mode, path]) {
+  if (mode === 'run') stop('USE_SHARED_BRIDGE');
+  if (mode !== 'show' || !path) throw new Error('Usage: pilot.mjs show <scope.json>');
   const scope = checkScope(JSON.parse(await readFile(path, 'utf8')));
-  if (mode === 'show') { console.log(JSON.stringify(scope, null, 2) + '\n\nDigest: ' + digest(scope)); return; }
-  if (values.approve !== digest(scope)) stop('PILOT_NOT_APPROVED');
-  const session = await openSession({ app: values.app });
-  let stopped = false;
-  const cancel = new Promise(done => { for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { stopped = true; done(); }); });
-  try {
-    try { writeFileSync(path + '.used', '', { flag: 'wx', mode: 0o600 }); } catch { stop('LEASE_USED'); } // A second run could give the file twice.
-    const result = await pilot({ scope, approval: values.approve, session, uploads: join(dirname(values.app), 'uploads'), halted: () => stopped ? 'CANCELLED_BY_OWNER' : null, report: step => console.log(step) });
-    console.log(JSON.stringify(result, null, 2));
-    process.exitCode = result.outcome === 'READY' ? 0 : 1;
-    if (result.tab.state === 'OPEN') { console.log('The tab stays open. Nothing was published. Ctrl+C ends this session.'); if (!stopped) await cancel; }
-  } finally { await session.end(); }
+  console.log(JSON.stringify(scope, null, 2) + '\n\nDigest: ' + digest(scope));
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2)).catch(error => { const code = codeOf(error); console.error(code === 'HARNESS_ERROR' ? error.message : `${code}: ${DIAGNOSIS[code] ?? ''}`); process.exitCode = 1; });

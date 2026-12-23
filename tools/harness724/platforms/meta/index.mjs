@@ -85,6 +85,7 @@ export const DIAGNOSIS = {
   PILOT_INVALID: 'Pilot kapsamı eksik, hatalı veya 10 dakikadan uzun.',
   PILOT_NOT_APPROVED: 'Bu kapsamın tam özeti onaylanmadı. Hiçbir şey açılmadı.',
   APPROVAL_EXPIRED: 'Pilot süresi doldu. Yeni kapsam ve onay gerekiyor.',
+  USE_SHARED_BRIDGE: 'Canlı pilot buradan başlatılamaz. Ortak köprüyü ve sahibin oradaki onayını kullan.',
   PILOT_LOCKED: 'İstek onaylanan kapsamın dışındaydı ve gönderilmedi.',
   UPLOAD_NOT_PERMITTED: 'Browser Assistants bu oturuma dosya yükleme vermiyor. Sahibin dosya izni yok veya profilde trafik kaydı açık.',
   LEASE_USED: 'Bu kapsam bir kez kullanıldı. Yeni kapsam ve onay gerekiyor.',
