@@ -380,14 +380,19 @@ bash tools/harness724/stack/stack.sh open    # signs in and opens the panel in O
 bash tools/harness724/stack/stack.sh down
 ```
 
+While it runs, `stack.sh connect <instagram name>` starts only the backend again with the settings of now, for
+example to change from the rig to the installed Browser Assistants.
+
 Build the backend first, from `apps/backend`:
 `nest build --path ../../tools/harness724/stack/tsconfig.backend.json`. Next.js takes about 3 GB of memory.
 Nothing is deleted. The data stays in `H724_STACK_HOME` and the compiled pages in `apps/frontend/.next`.
 
 ### Live preview on the owner's Mac
 
-Only after the owner has approved this one run, with an account and files they named. The panel has not
-been used with the real site yet.
+Only after the owner has approved this one run, with an account and files they named. In the first run on
+23 December 2026 the picture was confirmed. The clip reached the crop step, but its tab was not brought to the
+front within 90 seconds, so its playback is not proven on the real site. Both were discarded, the tabs were
+closed and the permission ended.
 
 1. `browser-assistants status` must show 1.3.0 and the Chrome profile, `browser-assistants upload-lease status`
    must show `none`, and Chrome must be signed in to the intended account.
@@ -397,7 +402,7 @@ been used with the real site yet.
 3. Start the bridge in a Terminal window as in CONTRACT.md, with the reviewed `preview-session.mjs`.
 4. In the panel read the Instagram account, select channel, profile, account and files, compare and tick.
 5. Compare the command the bridge prints with the panel and run it in a second window within 3 minutes.
-6. When the panel asks for it, open the new tab in the `Browser Assistants` group.
+6. Stay in Chrome. When the panel asks for it, about a minute after the approval, open the new tab in the `Browser Assistants` group.
 7. The panel must show `confirmed` for every file. Check that no composer, draft or tab is left, and that
    `browser-assistants upload-lease status` shows `none` again. After any other result stop and do not repeat.
 

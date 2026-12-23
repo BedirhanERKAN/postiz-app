@@ -2,6 +2,7 @@
 # The real Postiz panel on this Mac with disposable services, all on 127.0.0.1:
 #   stack.sh up <instagram name>   starts Postgres, Redis, Temporal, the backend and the frontend
 #   stack.sh open                  signs in and opens the panel in Orca's own isolated browser (not Chrome, not Playwright)
+#   stack.sh connect <instagram name>   while it runs: starts only the backend again, with the settings of now
 #   stack.sh down                  stops only what this script started
 # Settings: H724_STACK_HOME (new private folder), H724_TOOLS (folder with tools/temporal/temporal),
 # POSTIZ_HARNESS724_SCHEMA_ROOT and POSTIZ_HARNESS724_NODE (Browser Assistants 1.3.0 and its Node).
@@ -41,8 +42,25 @@ down() {
   echo "Stopped."
 }
 
+# The stdio client finds its private client file through HOME: the rig's own, or the owner's.
+harness() { if [ -n "${H724_RIG:-}" ]; then rig=(HOME="$H724_RIG" POSTIZ_HARNESS724_UPLOAD_SOCKET="$H724_RIG/run/s" ${H724_RIG_ENV:-}); else rig=(HOME="$HOME"); fi; }
+backend() { spawn backend "$SRC/apps/backend" app "${rig[@]}" USER="${USER:-}" LOGNAME="${USER:-}" PORT=$API DISABLE_REGISTRATION="$1" \
+  POSTIZ_HARNESS724_MODE=local POSTIZ_HARNESS724_OWNER="$2" POSTIZ_HARNESS724_SCHEMA_ROOT="$POSTIZ_HARNESS724_SCHEMA_ROOT" \
+  POSTIZ_HARNESS724_NODE="$POSTIZ_HARNESS724_NODE" POSTIZ_HARNESS724_LEDGER="$D/ledger/runs.sqlite" POSTIZ_HARNESS724_HANDOFF="$D/handoff" \
+  POSTIZ_HARNESS724_PREVIEW130_DIR="$D/preview130" \
+  "$NODE" --require "$SRC/tools/harness724/stack/guard.cjs" --experimental-require-module ./dist/apps/backend/src/main.js; wait_port $API 180 backend; }
+# Adds the channel to the disposable database and starts the backend again for the Browser Assistants named now.
+connect() {
+  local owner; harness
+  ( cd "$SRC"; app HOME="$D/home" "$NODE" tools/harness724/stack/seed.cjs "http://127.0.0.1:$API" "http://$SITE:$WEB" "$D/secrets/login" "$1" >"$D/run/owner.new" 2>"$D/logs/seed.log" ) \
+    || { [ -s "$D/run/owner" ] || { echo "Seeding failed. See $D/logs/seed.log" >&2; down; exit 1; }; }
+  owner=$(cat "$D/run/owner.new"); [ -n "$owner" ] || owner=$(cat "$D/run/owner"); printf %s "$owner" >"$D/run/owner"
+  if busy $API; then kill "$(cat "$D/run/backend.pid")"; while busy $API; do sleep 0.5; done; fi
+  backend true "$owner"
+}
+
 up() {
-  local handle="${1:?Give the Instagram name of the test channel}" rig=() owner
+  local handle="${1:?Give the Instagram name of the test channel}"
   : "${POSTIZ_HARNESS724_SCHEMA_ROOT:?}" "${POSTIZ_HARNESS724_NODE:?}"
   for port in $WEB $API $PG $RD $TP; do busy "$port" && { echo "Port $port is in use." >&2; exit 1; }; done
   [ "$(df -k "$D" | awk 'END{print $4}')" -gt 3000000 ] || { echo "Less than 3 GB of disk are free. Not started." >&2; exit 1; }
@@ -57,22 +75,8 @@ up() {
   clean PGPASSWORD="$(cat "$D/secrets/pg")" "$PGBIN/createdb" -h 127.0.0.1 -p $PG -U postiz postiz 2>/dev/null || true
   app HOME="$D/home" "$NODE" "$SRC/node_modules/prisma/build/index.js" db push --skip-generate \
     --schema "$SRC/libraries/nestjs-libraries/src/database/prisma/schema.prisma" >"$D/logs/db-push.log" 2>&1 || { echo "The database schema failed. See $D/logs/db-push.log" >&2; down; exit 1; }
-  # The stdio client finds its private client file through HOME: the rig's own, or the owner's.
-  if [ -n "${H724_RIG:-}" ]; then rig=(HOME="$H724_RIG" POSTIZ_HARNESS724_UPLOAD_SOCKET="$H724_RIG/run/s" ${H724_RIG_ENV:-}); else rig=(HOME="$HOME"); fi
-  backend() { spawn backend "$SRC/apps/backend" app "${rig[@]}" USER="${USER:-}" LOGNAME="${USER:-}" PORT=$API DISABLE_REGISTRATION="$1" \
-    POSTIZ_HARNESS724_MODE=local POSTIZ_HARNESS724_OWNER="$2" POSTIZ_HARNESS724_SCHEMA_ROOT="$POSTIZ_HARNESS724_SCHEMA_ROOT" \
-    POSTIZ_HARNESS724_NODE="$POSTIZ_HARNESS724_NODE" POSTIZ_HARNESS724_LEDGER="$D/ledger/runs.sqlite" POSTIZ_HARNESS724_HANDOFF="$D/handoff" \
-    POSTIZ_HARNESS724_PREVIEW130_DIR="$D/preview130" \
-    "$NODE" --require "$SRC/tools/harness724/stack/guard.cjs" --experimental-require-module ./dist/apps/backend/src/main.js; wait_port $API 180 backend; }
-  if [ ! -s "$D/run/owner" ]; then
-    # Registration is open only for this one step, on 127.0.0.1.
-    backend false ''
-  fi
-  ( cd "$SRC"; app HOME="$D/home" "$NODE" tools/harness724/stack/seed.cjs "http://127.0.0.1:$API" "http://$SITE:$WEB" "$D/secrets/login" "$handle" >"$D/run/owner.new" 2>"$D/logs/seed.log" ) \
-    || { [ -s "$D/run/owner" ] || { echo "Seeding failed. See $D/logs/seed.log" >&2; down; exit 1; }; }
-  owner=$(cat "$D/run/owner.new"); [ -n "$owner" ] || owner=$(cat "$D/run/owner"); printf %s "$owner" >"$D/run/owner"
-  if busy $API; then kill "$(cat "$D/run/backend.pid")"; while busy $API; do sleep 0.5; done; fi
-  backend true "$owner"
+  [ -s "$D/run/owner" ] || { harness; backend false ''; } # Registration is open only for this one step, on 127.0.0.1.
+  connect "$handle"
   # Next.js refuses packages outside its root folder. If node_modules is a link to another checkout, the root is the disk.
   local top="$SRC"; [ -L "$SRC/node_modules" ] && top=/
   spawn frontend "$SRC/apps/frontend" app HOME="$D/home" NEXT_PRIVATE_OUTPUT_TRACE_ROOT="$top" NODE_OPTIONS="--require $SRC/tools/harness724/stack/guard.cjs" \
@@ -115,4 +119,4 @@ panel() {
   "$orca" wait --page "$page" --text "Managed accounts" --timeout 60000 --json >/dev/null && echo "The panel is open in Orca, page $page"
 }
 
-case "${1:-}" in up) up "${2:-}";; warm) warm;; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | open | down" >&2; exit 2;; esac
+case "${1:-}" in up) up "${2:-}";; connect) busy $PG && busy $API || { echo "Not running." >&2; exit 1; }; connect "${2:?Give the Instagram name of the test channel}"; echo "Connected to $([ -n "${H724_RIG:-}" ] && echo "the offline rig" || echo "the installed Browser Assistants").";; warm) warm;; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | connect <instagram name> | open | down" >&2; exit 2;; esac
