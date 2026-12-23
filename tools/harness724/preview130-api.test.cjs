@@ -380,6 +380,11 @@ test('preview130: VERIFIED needs every proof, and REFUSED means that no file was
     [known, { playback: 'NOT_PROVEN', playbackReason: 'tab_hidden' }, 'VIDEO_NOT_SHOWN'], [known, { playback: true }, 'PLAYBACK_NOT_PROVEN']]) {
     assert.deepEqual(read([image, item], [attached(image), attached(item, change)]), ['FAILED', reason, true, false]);
   }
+  // The bridge itself ends such a run as REVIEW. Only its own general reason gives way to the exact one.
+  const unproven = (change, reason) => read([known], [attached(known, { playback: 'NOT_PROVEN', ...change })], { outcome: 'REVIEW', reason });
+  assert.deepEqual(unproven({ playbackReason: 'tab_hidden' }, 'PLAYBACK_NOT_PROVEN'), ['FAILED', 'VIDEO_NOT_SHOWN', null, false]);
+  assert.deepEqual(unproven({ playbackReason: 'not_advancing' }, 'PLAYBACK_NOT_PROVEN'), ['FAILED', 'PLAYBACK_NOT_PROVEN', null, false]);
+  assert.deepEqual(unproven({ playbackReason: 'tab_hidden' }, 'CANCELLED_BY_OWNER'), ['FAILED', 'CANCELLED_BY_OWNER', null, false]);
   for (const [cleanup, reason] of [[{ tabs: 'OPEN', lease: 'ENDED' }, 'TAB_LEFT_OPEN'], [{ tabs: 'NONE', lease: 'ENDED' }, 'TAB_LEFT_OPEN'],
     [{ tabs: 'CLOSED', lease: 'UNVERIFIED' }, 'LEASE_END_UNVERIFIED'], [{ tabs: 'CLOSED', lease: 'NOT_REQUESTED' }, 'LEASE_END_UNVERIFIED']]) {
     assert.deepEqual(read([image], [attached(image)], { cleanup }), ['FAILED', reason, true, null]);
@@ -418,7 +423,8 @@ test('preview130: with the real mock bridge, every kind of end arrives in the pa
   // Each scenario has a bridge and a folder of its own.
   for (const [scenario, expected] of [
     ['ok', ['VERIFIED', undefined, true, true]], ['wrong-account', ['REFUSED', 'IDENTITY_MISMATCH', false, false]], ['not-approved', ['REFUSED', 'APPROVAL_NOT_GIVEN', false, false]],
-    ['upload-unclear', ['FAILED', 'UPLOAD_UNCERTAIN', false, false]], ['not-playing', ['FAILED', 'PLAYBACK_NOT_PROVEN', true, false]], ['permission-stuck', ['FAILED', 'LEASE_END_UNVERIFIED', true, true]],
+    ['upload-unclear', ['FAILED', 'UPLOAD_UNCERTAIN', false, false]], ['not-playing', ['FAILED', 'PLAYBACK_NOT_PROVEN', true, false]], ['never-visible', ['FAILED', 'VIDEO_NOT_SHOWN', true, false]],
+    ['permission-stuck', ['FAILED', 'LEASE_END_UNVERIFIED', true, true]],
   ]) {
     process.env.POSTIZ_HARNESS724_PREVIEW130_DIR = shared = join(base, scenario);
     mkdirSync(shared, { mode: 0o700 });

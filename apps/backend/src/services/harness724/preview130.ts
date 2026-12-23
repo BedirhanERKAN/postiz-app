@@ -156,7 +156,9 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
     proof.notice = 'The upload permission may still be open. Run “browser-assistants upload-lease revoke” on this Mac.';
   }
   if (status.outcome === 'PREVIEWED') return problems.length ? { ...proof, reason: problems[0] } : { ...proof, status: 'VERIFIED' };
-  const reason = typeof status.reason === 'string' && /^[A-Z][A-Z0-9_]{2,60}$/.test(status.reason) ? status.reason : 'STATUS_INVALID';
+  const code = typeof status.reason === 'string' && /^[A-Z][A-Z0-9_]{2,60}$/.test(status.reason) ? status.reason : 'STATUS_INVALID';
+  // The bridge has one reason for every unproven video. The file says whether the owner just never opened its tab.
+  const reason = code === 'PLAYBACK_NOT_PROVEN' && problems.includes('VIDEO_NOT_SHOWN') ? 'VIDEO_NOT_SHOWN' : code;
   const refused = ['REFUSED', 'CANCELLED'].includes(String(status.outcome)) && untouched &&
     ['NONE', 'CLOSED'].includes(cleanup.tabs) && ['NOT_REQUESTED', 'ENDED'].includes(cleanup.lease);
   return { ...proof, status: refused ? 'REFUSED' : 'FAILED', reason };
