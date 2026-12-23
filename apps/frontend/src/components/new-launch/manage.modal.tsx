@@ -911,6 +911,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           // every type of save is its own request, the drafts last, since a
           // draft save skips the checks the others still run
           let saved = false;
+          let rehearsal = false;
           for (const requestType of ['update', 'schedule', 'now', 'draft']) {
             const request = {
               type: requestType,
@@ -944,7 +945,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               setLoading(false);
               return;
             }
+            const receipt = await response.clone().json().catch(() => null);
+            if (Array.isArray(receipt) && receipt.some(row => row?.previewOnly === true)) {
+              rehearsal = true;
+            }
             saved = true;
+          }
+          if (rehearsal) {
+            toaster.show('Yalnızca önizleme kuyruğuna alındı. Yayın yapılmayacak. Durum için Harness 724 ekranına bakın.', 'warning');
+            setLoading(false);
+            return;
           }
         }
 

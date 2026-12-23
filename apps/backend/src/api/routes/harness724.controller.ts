@@ -1,3 +1,7 @@
+import {queue as deliveryQueue, Item as DeliveryItem} from '../../services/harness724/delivery'
+import {realpath as canonical,open as openFile} from 'node:fs/promises'
+import {createHash as hashFile} from 'node:crypto'
+import {sep as pathSeparator} from 'node:path'
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException,
   Get, Header, HttpException, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException,
@@ -101,6 +105,10 @@ export class Harness724Controller {
     const org = req.org?.id;
     const user = req.user?.id;
     if (!org || !user || req.cookies?.impersonate || req.headers.impersonate || user !== process.env.POSTIZ_HARNESS724_OWNER) throw new ForbiddenException();
+    return this.checkedScope(org,user)
+  }
+  private async checkedScope(org:string,user:string){
+    if(!user || user!==process.env.POSTIZ_HARNESS724_OWNER)throw new ForbiddenException()
     const membership = await this.db.userOrganization.findFirst({
       where: { userId: user, organizationId: org, disabled: false, role: { in: ['SUPERADMIN'] } }, select: { id: true },
     });
@@ -130,7 +138,7 @@ export class Harness724Controller {
         inBetweenSteps: false, refreshNeeded: false, providerIdentifier: { in: cloudProviders } },
       select: { id: true, name: true, profile: true },
     });
-    return { mode: 'cloud', drafts: [] as never[], pilotEnabled: false, profiles: [] as never[], test: Boolean(test), channels: cloudChannels(link, rows) };
+    return { mode: 'cloud', ...(process.env.PZ724_DELIVERY==='preview' ? {delivery:true} : {}), drafts: [] as never[], pilotEnabled: false, profiles: [] as never[], test: Boolean(test), channels: cloudChannels(link, rows) };
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -302,9 +310,72 @@ export class Harness724Controller {
   }
 
   // Asks for one preview of the account behind a Postiz channel. It answers at once and never publishes.
+
+  private timer724?:ReturnType<typeof setInterval>
+  private ticking=false
+  onModuleInit(){
+    if(process.env.PZ724_DELIVERY==='preview'&&process.env.POSTIZ_HARNESS724_MODE==='cloud'){
+      this.timer724=setInterval(()=>{void this.tick724().catch(()=>console.error('724 delivery paused'))},5000)
+      this.timer724.unref()
+    }
+  }
+  onModuleDestroy(){clearInterval(this.timer724)}
+  @Get('delivery724')
+  async deliveryStatus(@Req() req:Session){
+    if(process.env.PZ724_DELIVERY!=='preview'||process.env.POSTIZ_HARNESS724_MODE!=='cloud')throw new NotFoundException()
+    const {org,user,directory}=await this.cloudScope(req)
+    const q=deliveryQueue(directory)
+    try{return q.list(org,user)}finally{q.close()}
+  }
+  private async tick724(){
+    if(this.ticking)return
+    this.ticking=true
+    try{
+      const q=deliveryQueue(process.env.POSTIZ_HARNESS724_HANDOFF||'')
+      try{await q.step(async job=>this.prepare724(job),async(job,ref)=>{
+        const scope=await this.checkedScope(job.org,job.user)
+        const status=await this.withStore(this.previewScope(scope).open,store=>store.status(job.org,job.user,ref))
+        return status.status
+      })}finally{q.close()}
+    }finally{this.ticking=false}
+  }
+  private async prepare724(job:DeliveryItem){
+    const scope=await this.checkedScope(job.org,job.user)
+    const target=scope.link.channels.find(c=>c.integration===job.channel)
+    if(!target||!['instagram','instagram-standalone'].includes(job.provider)||!job.media.length||job.media.length>2)throw Error('ADAPTER_REQUIRED')
+    const base=process.env.UPLOAD_DIRECTORY
+    if(!base||!isAbsolute(base))throw Error('LOCAL_MEDIA_REQUIRED')
+    const root=await canonical(base)
+    const {staged}=this.previewScope(scope)
+    const files=[]
+    for(const id of job.media){
+      const row=await this.db.media.findFirst({where:{id,organizationId:job.org,deletedAt:null},select:{path:true}})
+      if(!row)throw Error('MISSING')
+      const path=await canonical(row.path)
+      if(!path.startsWith(root+pathSeparator))throw Error('OUTSIDE')
+      const ext=path.split('.').pop()?.toLowerCase()||''
+      const type=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',mp4:'video/mp4'} as Record<string,string>)[ext]
+      if(!type)throw Error('FORMAT')
+      const handle=await openFile(path,'r')
+      try{
+        const info=await handle.stat()
+        if(!info.isFile()||info.size>5242880)throw Error('SIZE')
+        const bytes=await handle.readFile()
+        const sha256=hashFile('sha256').update(bytes).digest('hex')
+        const file={name:'preview-'+sha256.slice(0,16)+'.'+ext,size:bytes.length,type,sha256}
+        await stagePreview(staged,file,(async function*(){yield bytes})())
+        files.push(file)
+      }finally{await handle.close()}
+    }
+    const result=await this.runPreview(scope,{integrationId:job.channel,profile:target.profile,target:'handle:'+target.account,files})
+    return result.id
+  }
   @Post('preview130')
   async startPreview(@Req() req: Session, @Body() body: unknown) {
     const scope = await this.previewAccess(req);
+    return this.runPreview(scope,body)
+  }
+  private async runPreview(scope:Awaited<ReturnType<Harness724Controller['previewAccess']>>,body:unknown){
     const { org, user, file, link } = scope;
     const { staged, open } = this.previewScope(scope);
     const { integrationId, profile, target: id, files } = (body ?? {}) as Record<string, unknown>;

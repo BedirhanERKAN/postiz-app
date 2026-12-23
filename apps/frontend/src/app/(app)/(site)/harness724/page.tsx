@@ -7,6 +7,7 @@ import { CloudPreviewComponent, InventoryComponent } from '@gitroom/frontend/com
 import type { CloudChannel } from '@gitroom/frontend/components/harness724/inventory.component';
 
 type Options = {
+  delivery?: boolean;
   mode: 'offline' | 'local' | 'cloud';
   drafts: { id: string; updatedAt: string; integration: { name: string; providerIdentifier: string } }[];
   profiles: string[];
@@ -37,6 +38,27 @@ const messages: Record<string, string> = {
   SITE_POLICY_DENIED: 'The Browser Harness site rules refused this page for the selected profile. A tab may still have opened, so check Chrome. The rule stays in force.',
 };
 
+type Ticket = { id:string; due:number; provider:string; state:string };
+const DeliveryStatus = () => {
+  const request = useFetch();
+  const {data,error} = useSWR<Ticket[]>('/harness724/delivery724',async(path:string)=>{
+    const response=await request(path);
+    if(!response.ok) throw Error('delivery');
+    return response.json();
+  }, {refreshInterval:5000,shouldRetryOnError:false});
+  const labels:Record<string,string> = {
+    WAITING:'Sırasını bekliyor', CLAIMED:'Hazırlanıyor', CHECKING:'Mac onayı veya önizleme sonucu bekleniyor',
+    MEDIA_CONFIRMED:'Medya önizlendi. Metin gönderilmedi.', REVIEW:'Elle kontrol gerekli. Otomatik tekrar yok.',
+    ADAPTER_REQUIRED:'Tarayıcı desteği veya uygun medya eksik'
+  };
+  return <section aria-label="Önizleme kuyruğu">
+    <h2>Önizleme kuyruğu · Yayın kapalı</h2>
+    <p>Metin ve etiketler yalnızca kuyrukta. Hesap ve medya onayı Mac üzerinden yapılır.</p>
+    {error ? <p>Durum alınamadı</p> : data?.map(row=><p key={row.id}>
+      {new Date(row.due).toLocaleString('tr-TR')} · {row.provider} · {row.id.slice(0,8)} · {labels[row.state] || row.state}
+    </p>)}
+  </section>;
+};
 const settings = { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false };
 
 const useHarnessOptions = () => {
@@ -233,6 +255,7 @@ export default function Harness724Page() {
         </div>
       </section>}
       {options && !cloud && <InventoryComponent profiles={options.profiles} />}
+      {cloud && options?.delivery && <DeliveryStatus />}
       {cloud && <CloudPreviewComponent channels={options.channels ?? []} test={options.test === true} />}
     </main>
   );

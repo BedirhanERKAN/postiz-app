@@ -256,6 +256,13 @@ export async function preview({ request, call, report, ledger, approval, halted,
 
   for (const [index, file] of files.entries()) {
     await report.set({ file: index });
+    if (index > 0) {
+      // Do not reuse a stale composer, nor replay a possibly attached file.
+      if (ledger.tabs.length) stop('TAB_LEFT_OPEN');
+      await pause(time.settle * 2);
+      const tabs = await call('list_tabs', { profile });
+      if (!Array.isArray(tabs?.tabs)) stop('TAB_UNVERIFIED');
+    }
     await identify(); // Fresh for each file. Harness checks the account link again as it hands the file over.
     await report.set({ state: 'OPENING' });
     const { tab, seen, input } = await compose(file.type);

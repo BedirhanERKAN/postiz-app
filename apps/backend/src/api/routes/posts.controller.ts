@@ -1,5 +1,6 @@
+import {plan,queue} from '../../services/harness724/delivery';
 import {
-  Body,
+  Body, Req,
   Controller,
   Delete,
   Get,
@@ -235,7 +236,7 @@ export class PostsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async createPost(
     @GetOrgFromRequest() org: Organization,
-    @Body() rawBody: any
+    @Body() rawBody: any, @Req() request?: any
   ) {
     // Server-side validation — never trust the client to have validated.
     const validation = await this._postsService.validatePosts(
@@ -275,6 +276,16 @@ export class PostsController {
     }
 
     const body = await this._postsService.mapTypeToPost(rawBody, org.id);
+    if(process.env.PZ724_DELIVERY && rawBody.type!=='draft'){
+      if(process.env.PZ724_DELIVERY!=='preview' || process.env.POSTIZ_HARNESS724_MODE!=='cloud' ||
+        !request?.user?.id || request.user.id!==process.env.POSTIZ_HARNESS724_OWNER || request.cookies?.impersonate || request.headers?.impersonate)
+        throw new HttpException('PREVIEW_ONLY',403)
+      try{
+        const batch=plan(org.id,request.user.id,body)
+        const store=queue(process.env.POSTIZ_HARNESS724_HANDOFF||'')
+        try{return store.add(batch)}finally{store.close()}
+      }catch{throw new HttpException('PREVIEW_BATCH_INVALID',400)}
+    }
     return this._postsService.createPost(org.id, body, 'WEB');
   }
 
