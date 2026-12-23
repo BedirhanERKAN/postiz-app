@@ -35,11 +35,17 @@ const drafts = mode !== 'offline' ? [] : [
   draft('panel-instagram', 'instagram', 'harness724-account-a', JSON.stringify([{ path: 'harness724:pixel.png' }])),
   draft('panel-facebook', 'facebook', '900000000001', '[]'),
 ];
+// The preview needs a Postiz channel. This panel has no database, so the owner names the one Instagram account it may use.
+const named = mode === 'offline' ? 'kurgu.kahve' : (process.env.POSTIZ_HARNESS724_PANEL_INSTAGRAM ?? '').replace(/^@/, '').toLowerCase();
+if (named && !/^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/.test(named)) throw new Error('POSTIZ_HARNESS724_PANEL_INSTAGRAM is not an Instagram name');
+const channels = named ? [{ id: 'panel-channel-instagram', organizationId: org, name: named, internalId: 'panel-' + named, providerIdentifier: 'instagram',
+  profile: named, picture: null, type: 'social', token: '', disabled: false, inBetweenSteps: false, refreshNeeded: false, deletedAt: null }] : [];
 const visible = where => drafts.filter(item => where.organizationId === org && (!where.id || where.id === item.id) &&
   where.integration.is.providerIdentifier.in.includes(item.integration.providerIdentifier));
 const database = {
   userOrganization: { findFirst: async ({ where }) => where.userId === owner && where.organizationId === org ? { id: 'panel' } : null },
   post: { findFirst: async ({ where }) => visible(where)[0] ?? null, findMany: async ({ where }) => visible(where) },
+  integration: { findFirst: async ({ where }) => channels.find(item => item.id === where.id && item.organizationId === where.organizationId) ?? null },
 };
 
 // Joins the compiled page and its CommonJS dependencies into one script.
@@ -89,7 +95,7 @@ async function start() {
   const app = await NestFactory.create(PanelModule, { logger: false });
   app.use((req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
+      'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'" });
     // Another site or a renamed host must not reach the panel through this browser.
     if (req.headers.host !== host || (req.method !== 'GET' && req.headers.origin !== 'http://' + host)) return res.status(403).end();
     if (req.path === '/' && same(req.query.key, key)) {
@@ -99,6 +105,10 @@ async function start() {
     if (!same(cookie?.slice('h724panel='.length), session)) return res.status(401).type('text').send('Open the link printed by panel.sh.');
     if (req.method === 'GET' && req.path === '/') return res.type('html').send(html);
     if (req.method === 'GET' && req.path === '/panel.js') return res.type('js').send(script);
+    // The part of Postiz's own channel list that the preview reads.
+    if (req.method === 'GET' && req.path === '/integrations/list') return res.json({ integrations: channels.map(item => ({ id: item.id, name: item.name,
+      identifier: item.providerIdentifier, internalId: item.internalId, display: item.profile, picture: '/no-picture.jpg', type: item.type,
+      disabled: false, inBetweenSteps: false, refreshNeeded: false })) });
     req.user = { id: owner };
     req.org = { id: org };
     next();
