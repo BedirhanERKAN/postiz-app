@@ -42,11 +42,39 @@ type LocalRun = {
   status: 'REVIEW' | 'HANDOFF'; reason: string;
 };
 
+export function privateFolder(directory: string) {
+  const info = lstatSync(directory);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077)) throw new Error('HANDOFF_DIRECTORY');
+}
+
+export const mediaName = (item: Media) => item.sha256 + '.' + extensions[item.type];
+
+// Writes a transfer to a new private file. It gets its final name only once the digest and content are valid.
+export async function saveMedia(folder: string, expected: Media, chunks: AsyncIterable<Buffer>, limits: Limits) {
+  const part = join(folder, randomUUID() + '.part');
+  const path = join(folder, mediaName(expected));
+  const target = await open(part, 'wx', 0o600);
+  try {
+    async function* saved() {
+      for await (const chunk of chunks) {
+        await target.writeFile(chunk);
+        yield chunk;
+      }
+    }
+    await receive(saved(), expected, () => {}, limits);
+    await target.sync();
+  } finally {
+    await target.close();
+  }
+  await validateMedia(expected.type, part);
+  await rename(part, path);
+  return path;
+}
+
 // Stages owner-selected bytes for the native file picker and keeps local runs
 // apart from the synthetic ledger. Nothing here can record a verified post.
 export function handoffs(file: string, directory: string) {
-  const info = lstatSync(directory);
-  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077)) throw new Error('HANDOFF_DIRECTORY');
+  privateFolder(directory);
   const db = openDatabase(file);
   db.exec(`
     CREATE TABLE IF NOT EXISTS local_runs (
@@ -74,24 +102,7 @@ export function handoffs(file: string, directory: string) {
       const folder = join(directory, key);
       await mkdir(folder, { recursive: true, mode: 0o700 });
       if ((await readdir(folder)).length >= maxKept) throw new Error('MEDIA_LIMIT');
-      const part = join(folder, randomUUID() + '.part');
-      const path = join(folder, expected.sha256 + '.' + extensions[expected.type]);
-      const target = await open(part, 'wx', 0o600);
-      try {
-        async function* saved() {
-          for await (const chunk of chunks) {
-            await target.writeFile(chunk);
-            yield chunk;
-          }
-        }
-        await receive(saved(), expected, () => {}, localLimits);
-        await target.sync();
-      } finally {
-        await target.close();
-      }
-      await validateMedia(expected.type, part);
-      // The name appears only once the digest and content are valid.
-      await rename(part, path);
+      const path = await saveMedia(folder, expected, chunks, localLimits);
       db.prepare('INSERT OR IGNORE INTO local_files VALUES (?, ?, ?, ?, ?)')
         .run(key, expected.sha256, expected.type, expected.size, path);
     },

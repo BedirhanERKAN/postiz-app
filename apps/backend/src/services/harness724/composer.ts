@@ -14,7 +14,7 @@ export type Prepared = { status: 'PREPARED' | 'HANDOFF' | 'REFUSED' | 'REVIEW'; 
 
 // The limits of browser_upload_file in Harness 1.1.0.
 const maxFiles = 4;
-const maxBytes = 5 * 1024 * 1024;
+export const maxBytes = 5 * 1024 * 1024;
 const names: Record<string, RegExp> = {
   'image/png': /^[A-Za-z0-9][A-Za-z0-9_-]*\.png$/, 'image/jpeg': /^[A-Za-z0-9][A-Za-z0-9_-]*\.jpe?g$/, 'video/mp4': /^[A-Za-z0-9][A-Za-z0-9_-]*\.mp4$/,
 };
@@ -35,19 +35,24 @@ export function choices(value: unknown): Choice[] {
 }
 
 // Harness uploads the owner's staged copy by name. It must be the file the person chose in the panel.
+// Returns the measured bytes.
 export async function checkStaged(files: Choice[]) {
   const folder = join(dirname(dirname(process.env.POSTIZ_HARNESS724_UPLOAD_SOCKET || systemSocket)), 'uploads');
+  const copies: Buffer[] = [];
   for (const file of files) {
     const source = await open(join(folder, file.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch(() => { throw new Error('FILE_NOT_STAGED'); });
     try {
       const info = await source.stat();
-      if (!info.isFile() || info.size !== file.size ||
-        createHash('sha256').update(await source.readFile()).digest('hex') !== file.sha256) throw new Error('FILE_DIFFERENT');
+      if (!info.isFile() || info.size !== file.size) throw new Error('FILE_DIFFERENT');
+      const bytes = await source.readFile();
+      if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error('FILE_DIFFERENT');
+      copies.push(bytes);
     } finally {
       await source.close();
     }
   }
+  return copies;
 }
 
 // The test composer's address, when the operator configured one. Only this computer is accepted.
