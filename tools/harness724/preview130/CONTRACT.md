@@ -17,7 +17,8 @@ be a real folder (no symlink) of the same Mac user with mode `0700`. Files are `
 | `<job>/files/<name>` | panel | The one or two files |
 | `<job>/request.json` | panel, once | Written last: write `request.json.tmp`, then rename. Never changed afterwards |
 | `<job>/cancel` | panel, optional | An empty file asks the bridge to stop, discard and end the permission |
-| `<job>/status.json` | bridge only | Replaced by rename, so a read is always complete. Its first version is the claim |
+| `<job>/claim` | bridge only | Marks the job as taken. The panel ignores it |
+| `<job>/status.json` | bridge only | Replaced by rename, so a read is always complete |
 | `bridge.json` | bridge only | `{version, state: "READY" \| "BUSY" \| "STOPPED", mock, job, updatedAt}`, renewed every 5 s |
 
 `<job>` is a new lowercase UUID v4 from the panel. Other names are ignored. A job runs at most once.
