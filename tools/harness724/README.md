@@ -310,6 +310,97 @@ moment. No network request is watched, so this does not prove that nothing left 
 before sharing. Use a file that may become known. Afterwards close the composer yourself
 and choose `Discard`, not `Save draft`.
 
+## Preview for a Postiz channel with Browser Assistants 1.3.0
+
+`Preview a post for a Postiz channel` shows one PNG, one MP4 or both for one Instagram channel,
+checks what the page shows and discards it again. It needs no permanent upload rule: the owner
+approves each preview, for this account and these files only, and that permission ends after the
+preview or after 10 minutes. There is no way from here to `Next`, a draft, a schedule or a post.
+
+```
+panel ── backend ── private folder ── bridge.mjs (owner's Terminal) ── Browser Assistants 1.3.0 ── Chrome
+```
+
+The backend starts nothing and cannot approve anything. It writes a job, and the bridge that the owner
+started picks it up. Both must run as the same Mac user. The files between them, every state and every
+reason are in [preview130/CONTRACT.md](preview130/CONTRACT.md).
+
+| Setting of the backend | Meaning |
+| --- | --- |
+| `POSTIZ_HARNESS724_PREVIEW130_DIR` | The shared folder. Absolute, owned by this user, mode 0700. Without it the routes answer 503 |
+
+| Route | Body |
+| --- | --- |
+| `POST /harness724/preview130/media?name&type&size&sha256` | The bytes of one file |
+| `POST /harness724/preview130` | `{integrationId, profile, target, files}`, answers at once with `{id, status}` |
+| `GET /harness724/preview130/:id` | `{id, status, reason?, imageVerified?, videoVerified?, notice?}` |
+
+`target` must have been read in this profile in the last 15 minutes and must be the account of the
+channel by id or by exact name. One run can be open on the Mac at a time.
+
+| Status | Meaning |
+| --- | --- |
+| `WAITING` | No file was given to the page. The bridge checks the account or waits for the owner |
+| `RUNNING` | A file may have been given |
+| `VERIFIED` | Every file was seen in the crop step, a clip was proven to play, all was discarded, the tabs are closed and the permission is over |
+| `REFUSED` | Ended before any file was given |
+| `FAILED` | Anything that is not proven. The owner looks at Chrome. Nothing is repeated |
+
+A clip is proven by its colours. The panel measures them in the chosen file, never on Instagram's page,
+in the way Browser Assistants measures them later. A clip without two clearly different pictures in its
+first five seconds is shown but ends as `FAILED` with `VIDEO_COLORS_UNKNOWN`. Chrome loads no video in a
+tab that was never in front, and nothing here brings a tab to the front. The owner has 90 seconds to open it.
+
+### Try it without Instagram
+
+`test-e2e.sh` runs all of this on this computer: page server, controller, bridge, the real 1.3.0 gateway,
+client and extension, and a throwaway headless Chrome. Only Instagram is a local page, and the test
+plays the owner. It needs macOS, Google Chrome and a Browser Assistants 1.3.0 checkout.
+
+```sh
+export POSTIZ_HARNESS724_SCHEMA_ROOT=/absolute/path/to/browser-assistants-1.3.0
+export POSTIZ_HARNESS724_NODE=/absolute/path/to/node-26/bin/node
+bash tools/harness724/test-e2e.sh
+```
+
+To click through it yourself, start `node tools/harness724/rig130.mjs <new private folder>`, then the panel
+and the bridge with the `HOME` and the socket that `rig.json` names. The page names every control, so
+any browser tool that can read a page, select, upload and click can use it.
+
+### The full Postiz panel with disposable services
+
+`stack/stack.sh` starts PostgreSQL, Redis, Temporal, the backend and the frontend on `127.0.0.1`, with one
+local user and one Instagram channel that has no token. Backend and frontend cannot reach another computer.
+
+```sh
+export H724_STACK_HOME=/absolute/new/private/folder H724_TOOLS=/folder/with/tools/temporal
+export H724_RIG=/folder/of/rig130            # leave it out to use the installed Browser Assistants
+bash tools/harness724/stack/stack.sh up kurgu.kahve
+bash tools/harness724/stack/stack.sh open    # signs in and opens the panel in Orca's isolated browser
+bash tools/harness724/stack/stack.sh down
+```
+
+Build the backend first, from `apps/backend`:
+`nest build --path ../../tools/harness724/stack/tsconfig.backend.json`. Next.js takes about 3 GB of memory.
+Nothing is deleted. The data stays in `H724_STACK_HOME` and the compiled pages in `apps/frontend/.next`.
+
+### Live preview on the owner's Mac
+
+Only after the owner has approved this one run, with an account and files they named. The panel has not
+been used with the real site yet.
+
+1. `browser-assistants status` must show 1.3.0 and the Chrome profile, `browser-assistants upload-lease status`
+   must show `none`, and Chrome must be signed in to the intended account.
+2. Start the panel with the installed app as `POSTIZ_HARNESS724_SCHEMA_ROOT` and its `runtime/node` as
+   `POSTIZ_HARNESS724_NODE`: `stack.sh up <instagram name>` without `H724_RIG`, or `panel.sh local` with
+   `POSTIZ_HARNESS724_PANEL_INSTAGRAM` and `POSTIZ_HARNESS724_PREVIEW130_DIR`.
+3. Start the bridge in a Terminal window as in CONTRACT.md, with the reviewed `preview-session.mjs`.
+4. In the panel read the Instagram account, select channel, profile, account and files, compare and tick.
+5. Compare the command the bridge prints with the panel and run it in a second window within 3 minutes.
+6. When the panel asks for it, open the new tab in the `Browser Assistants` group.
+7. The panel must show `confirmed` for every file. Check that no composer, draft or tab is left, and that
+   `browser-assistants upload-lease status` shows `none` again. After any other result stop and do not repeat.
+
 ## Preparing a post for a chosen target
 
 `Prepare a post for a target` works in local mode for Facebook Pages, YouTube
@@ -497,6 +588,7 @@ login. For that, use [Local setup](#local-setup) in a full development instance.
 ```sh
 pnpm exec tsc -p tools/harness724/tsconfig.json --noEmit
 bash tools/harness724/test-offline.sh
+bash tools/harness724/test-e2e.sh        # a Mac with Google Chrome
 bash tools/harness724/qa/run.sh
 node tools/harness724/contract.mjs "$POSTIZ_HARNESS724_SCHEMA_ROOT"
 git log --oneline a8de3e4..HEAD
@@ -514,6 +606,10 @@ runner leaves temporary build and ledger files in the OS temporary directory.
 `composer.test.cjs` runs lists, target choice and upload through the real controller,
 Harness 1.1.0 client, gateway, policy and page script. jsdom replaces Chrome. It is skipped
 with an older Harness checkout, and leaves a small folder `~/.cache/pz724-…`.
+
+`preview130-api.test.cjs`, `preview130-ui.test.cjs` and `preview130/*.test.mjs` cover the channel preview: routes and
+stored results, the panel, and the bridge with a fictional and with the real 1.3.0 session script.
+`test-e2e.sh` joins all of them with a real Chrome and is separate because it takes about two minutes.
 
 `qa/` is an independent suite. It blocks non-loopback connections and covers
 process races, a killed transfer, tenant isolation, damaged media and resets.

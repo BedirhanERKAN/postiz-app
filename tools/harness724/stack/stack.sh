@@ -45,6 +45,7 @@ up() {
   local handle="${1:?Give the Instagram name of the test channel}" rig=() owner
   : "${POSTIZ_HARNESS724_SCHEMA_ROOT:?}" "${POSTIZ_HARNESS724_NODE:?}"
   for port in $WEB $API $PG $RD $TP; do busy "$port" && { echo "Port $port is in use." >&2; exit 1; }; done
+  [ "$(df -k "$D" | awk 'END{print $4}')" -gt 3000000 ] || { echo "Less than 3 GB of disk are free. Not started." >&2; exit 1; }
   [ -f "$SRC/apps/backend/dist/apps/backend/src/main.js" ] || { echo "Build the backend first: cd apps/backend && NODE_ENV=production nest build" >&2; exit 1; }
   [ -s "$D/pgdata/PG_VERSION" ] || clean "$PGBIN/initdb" -D "$D/pgdata" -U postiz --pwfile="$D/secrets/pg" -A scram-sha-256 -E UTF8 --locale=C >"$D/logs/initdb.log" 2>&1
   spawn postgres "$D" clean "$PGBIN/postgres" -D "$D/pgdata" -c listen_addresses=127.0.0.1 -c port=$PG -c unix_socket_directories=
@@ -72,26 +73,46 @@ up() {
   owner=$(cat "$D/run/owner.new"); [ -n "$owner" ] || owner=$(cat "$D/run/owner"); printf %s "$owner" >"$D/run/owner"
   if busy $API; then kill "$(cat "$D/run/backend.pid")"; while busy $API; do sleep 0.5; done; fi
   backend true "$owner"
-  spawn frontend "$SRC/apps/frontend" app HOME="$D/home" NODE_OPTIONS="--require $SRC/tools/harness724/stack/guard.cjs" \
+  # Next.js refuses packages outside its root folder. If node_modules is a link to another checkout, the root is the disk.
+  local top="$SRC"; [ -L "$SRC/node_modules" ] && top=/
+  spawn frontend "$SRC/apps/frontend" app HOME="$D/home" NEXT_PRIVATE_OUTPUT_TRACE_ROOT="$top" NODE_OPTIONS="--require $SRC/tools/harness724/stack/guard.cjs" \
     "$NODE" "$SRC/node_modules/next/dist/bin/next" dev ${H724_NEXT_FLAGS:-} -H 127.0.0.1 -p $WEB
   wait_port $WEB 120 frontend
   echo "Ready: http://$SITE:$WEB/harness724 ($([ -n "${H724_RIG:-}" ] && echo "offline rig" || echo "installed Browser Assistants"))"
   echo "Bridge folder: $D/preview130"
 }
 
+# Lets Next.js compile the three pages before a browser waits for them, one after another to spare memory.
+warm() { "$NODE" -e '
+const [api, web, host, file] = process.argv.slice(1), http = require("http");
+const go = (base, path, options = {}, body) => new Promise((done, failed) => http.request(base + path, options, answer => { answer.resume().on("end", () => done(answer)); }).on("error", failed).end(body));
+(async () => {
+  const body = JSON.stringify({ provider: "LOCAL", email: "pilot@example.com", password: require("fs").readFileSync(file, "utf8").trim() });
+  const signed = await go(api, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, body);
+  const cookie = signed.headers["set-cookie"].find(item => item.startsWith("auth=")).split(";")[0];
+  for (const [path, headers] of [["/auth/login", { host }], ["/harness724", { host, cookie }], ["/launches", { host, cookie }]]) {
+    const began = Date.now(), { statusCode } = await go(web, path, { headers });
+    console.log(path, statusCode, Math.round((Date.now() - began) / 1000) + " s");
+  }
+})()' "http://127.0.0.1:$API" "http://127.0.0.1:$WEB" "$SITE:$WEB" "$D/secrets/login"; }
+
 panel() {
   local orca="${H724_ORCA:-/Applications/Orca.app/Contents/Resources/bin/orca}" page profile at
   field() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const f=(o,k)=>{if(o&&typeof o==="object"){if(typeof o[k]==="string")return o[k];for(const v of Object.values(o)){const x=f(v,k);if(x)return x}}};const x=f(JSON.parse(s).result,process.argv[1]);if(!x)process.exit(1);console.log(x)})' "$1"; }
+  warm
   profile=$("$orca" tab profile list --json | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).result.profiles.find(p=>p.label==="postiz130"&&p.scope==="isolated")?.id??""))')
   [ -n "$profile" ] || profile=$("$orca" tab profile create --label postiz130 --scope isolated --json | field id)
   page=$("$orca" tab create --url "http://$SITE:$WEB/auth/login" --profile "$profile" --json | field browserPageId); echo "$page" >"$D/run/orca-page"
-  "$orca" wait --page "$page" --selector 'input[type=password]' --timeout "${H724_OPEN_TIMEOUT:-120000}" --json >/dev/null
-  printf pilot@example.com | "$orca" fill --page "$page" --selector 'input[type=email]' --value-stdin --json >/dev/null
-  tr -d '\n' <"$D/secrets/login" | "$orca" fill --page "$page" --selector 'input[type=password]' --value-stdin --json >/dev/null
-  "$orca" click --page "$page" --selector 'button[type=submit]' --json >/dev/null
-  for _ in $(seq 1 120); do at=$("$orca" eval --page "$page" --expression 'location.pathname' --json 2>/dev/null | grep -o '"/[^"]*"' | head -1 || true); case "$at" in '"/auth'*|'') sleep 1;; *) break;; esac; done
+  # The isolated profile may still be signed in from an earlier run.
+  "$orca" wait --page "$page" --fn "!location.pathname.startsWith('/auth')||!!document.querySelector('input[type=password]')" --timeout 60000 --json >/dev/null
+  if "$orca" eval --page "$page" --expression "location.pathname.startsWith('/auth')" --json | grep -q '"result": *"*true'; then
+    printf pilot@example.com | "$orca" fill --page "$page" --selector 'input[type=email]' --value-stdin --json >/dev/null
+    tr -d '\n' <"$D/secrets/login" | "$orca" fill --page "$page" --selector 'input[type=password]' --value-stdin --json >/dev/null
+    "$orca" click --page "$page" --selector 'button[type=submit]' --json >/dev/null
+    "$orca" wait --page "$page" --fn "!location.pathname.startsWith('/auth')" --timeout 60000 --json >/dev/null
+  fi
   "$orca" goto --page "$page" --url "http://$SITE:$WEB/harness724" --json >/dev/null
-  "$orca" wait --page "$page" --text "Managed accounts" --timeout "${H724_OPEN_TIMEOUT:-120000}" --json >/dev/null && echo "The panel is open in Orca, page $page"
+  "$orca" wait --page "$page" --text "Managed accounts" --timeout 60000 --json >/dev/null && echo "The panel is open in Orca, page $page"
 }
 
-case "${1:-}" in up) up "${2:-}";; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | open | down" >&2; exit 2;; esac
+case "${1:-}" in up) up "${2:-}";; warm) warm;; open) panel;; down) down;; *) echo "Usage: stack.sh up <instagram name> | open | down" >&2; exit 2;; esac

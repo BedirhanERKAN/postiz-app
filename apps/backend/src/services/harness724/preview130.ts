@@ -129,10 +129,12 @@ export function previewResult(value: Record<string, unknown> | null, id: string,
   if (status.state !== 'DONE') {
     const quiet = age(status.updatedAt, now);
     if (quiet > lostMs) return { status: 'FAILED', reason: 'BRIDGE_STOPPED' };
-    const until = age(status.until, now) < Infinity ? ' until ' + new Date(String(status.until)).toLocaleTimeString('en-GB') : '';
+    // The time that is left, not a clock time: Postiz runs in UTC and the owner does not.
+    const seconds = Math.ceil(Math.max(0, Date.parse(String(status.until)) - now) / 1000);
+    const left = age(status.until, now) < Infinity ? ` within ${Math.floor(seconds / 60)} min ${seconds % 60} s` : '';
     const notice = quiet > quietMs ? 'The preview bridge does not answer. Check its window on this Mac.'
-      : status.state === 'AWAITING_APPROVAL' ? `Compare the account and the files, then approve on this Mac${until}.`
-      : status.state === 'AWAITING_TAB' ? `Open the new tab in the Browser Assistants group${until}, so that Chrome loads the video.` : undefined;
+      : status.state === 'AWAITING_APPROVAL' ? `Compare the account and the files, then approve on this Mac${left}.`
+      : status.state === 'AWAITING_TAB' ? `Open the new tab in the Browser Assistants group${left}, so that Chrome loads the video.` : undefined;
     return { status: untouched && waiting.includes(status.state) ? 'WAITING' : 'RUNNING', notice };
   }
 

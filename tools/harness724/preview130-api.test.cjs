@@ -146,7 +146,7 @@ test('preview130: chosen files become one private job, and the panel follows it 
   for (const state of ['STARTING', 'CHECKING_ACCOUNT']) assert.deepEqual(await follow(state, none), { id: run.id, status: 'WAITING' });
   const approval = await follow('AWAITING_APPROVAL', none, { until: iso(3 * minute) });
   assert.equal(approval.status, 'WAITING');
-  assert.match(approval.notice, /approve on this Mac until \d\d:\d\d:\d\d\.$/);
+  assert.match(approval.notice, /approve on this Mac within (?:3 min 0|2 min 5\d) s\.$/);
   for (const state of ['OPENING', 'ATTACHING', 'SHOWING', 'DISCARDING', 'CLEANING']) assert.deepEqual(await follow(state, [attached(image), fresh(video)]), { id: run.id, status: 'RUNNING' });
   // Once a file was given, no later step reads as "nothing was given yet".
   assert.equal((await follow('CHECKING_ACCOUNT', [attached(image), fresh(video)])).status, 'RUNNING');
