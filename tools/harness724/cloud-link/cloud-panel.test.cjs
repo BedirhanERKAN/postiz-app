@@ -120,14 +120,14 @@ const choose = (text, value) => act(async () => {
   Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(item, value);
   item.dispatchEvent(new window.Event('change', { bubbles: true }));
 });
-async function open(ready = () => control('Postiz channel')) {
+async function open(ready = () => control('Postiz channel'), Component = Page) {
   box = document.body.appendChild(document.createElement('div'));
   root = createRoot(box);
-  await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } }, createElement(Page))));
+  await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } }, createElement(Component))));
   await until(ready, 'the page loads');
 }
-async function press(files) {
-  await open();
+async function press(files, action) {
+  await open(undefined,action ? require(join(output,'apps/frontend/src/components/harness724/launch-preview.js')).default : Page);
   await choose('Postiz channel', 'panel-channel-instagram');
   await choose('Chrome profile for this channel', 'Test');
   await choose('Account in this profile', options('Account in this profile')[0]);
@@ -136,6 +136,26 @@ async function press(files) {
     control('One PNG image').dispatchEvent(new window.Event('change', { bubbles: true }));
   });
   await until(() => !tick().disabled, 'the files are read');
+  if(action){
+    const set=async(el,value)=>act(async()=>{
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value)
+      el.dispatchEvent(new window.Event('input',{bubbles:true}))
+      el.dispatchEvent(new window.Event('change',{bubbles:true}))
+    })
+    await set(box.querySelector('textarea'),'Önizleme #test')
+    assert.equal(box.querySelector('pre').textContent,'Önizleme #test')
+    if(action==='later'){
+      const date=new Date(Date.now()+3000)
+      await set(box.querySelector('[type=datetime-local]'),new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19))
+    }
+    await act(async()=>tick().click())
+    await act(async()=>button(action==='later'?'Önizlemeyi zamanla':'Şimdi Paylaş · Yalnızca önizle').click())
+    if(action==='later'){
+      assert.ok(shown('Bekliyor'))
+      assert.equal(requests.filter(r=>r.startsWith('POST')).length,0)
+    }
+    return
+  }
   await act(async () => tick().click());
   await act(async () => button('Show preview only').click());
 }
@@ -231,3 +251,11 @@ test('cloud panel: what the server prints is free of secrets and pairs with a re
     assert.ok(stdout.split('\n').includes(line), line + '\n' + stdout);
   }
 });
+
+for(const action of ['now','later'])test('launches Instagram '+action+' only preview endpoint',async()=>{
+  await connect()
+  await press([image(),new File([mp4],'clip.mp4',{type:'video/mp4'})],action)
+  await until(()=>shown('Image preview: confirmed')&&shown('Video preview: confirmed'),'verified')
+  assert.equal(requests.filter(r=>r==='POST /harness724/preview130').length,1)
+  assert.equal(requests.some(r=>r.includes('/posts')),false)
+})
