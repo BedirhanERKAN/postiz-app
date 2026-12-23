@@ -18,7 +18,7 @@ const refuse = code => { throw new Error(code); };
 const exists = path => lstat(path).then(() => true, () => false);
 const keys = (value, names) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join() === [...names].sort().join();
 const text = (value, pattern) => typeof value === 'string' && value.length <= 300 && pattern.test(value);
-const PATH = /^\/[^\0\r\n"%]+$/;
+const PATH = /^\/[^\0\r\n"%$]+$/;
 
 export function checkConfig(value) {
   const { ssh, channels } = value ?? {};
@@ -32,12 +32,13 @@ export function checkConfig(value) {
 }
 const publicKey = key => createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' });
 
-// Nothing from the user's ssh settings applies: no agent, no forwarding, no unknown host, no question.
+// Nothing from the user's ssh settings applies: no agent, no forwarding, no unknown host, no question. The key is an option
+// and not "-i", because ssh drops a missing "-i" file and then offers the user's own keys from ~/.ssh.
 export const sshArguments = ({ host, port, user, identity, knownHosts }) => ['-F', '/dev/null', '-T', '-a', '-x', ...[
   'BatchMode=yes', 'StrictHostKeyChecking=yes', `UserKnownHostsFile="${knownHosts}"`, 'GlobalKnownHostsFile=/dev/null', 'UpdateHostKeys=no',
-  'IdentitiesOnly=yes', 'IdentityAgent=none', 'PreferredAuthentications=publickey', 'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'ControlPath=none',
+  `IdentityFile="${identity}"`, 'IdentitiesOnly=yes', 'IdentityAgent=none', 'PreferredAuthentications=publickey', 'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'ControlPath=none',
   'ConnectTimeout=10', 'ServerAliveInterval=5', 'ServerAliveCountMax=2'].flatMap(option => ['-o', option]),
-  '-i', identity, '-p', String(port), '-l', user, '--', host, 'postiz-preview130'];
+  '-p', String(port), '-l', user, '--', host, 'postiz-preview130'];
 const overSsh = ssh => spawn('/usr/bin/ssh', sshArguments(ssh), { stdio: ['pipe', 'pipe', 'inherit'], env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin' } });
 
 // The signature covers owner, channel, profile, account, every file digest and the end of its short life.
@@ -185,7 +186,9 @@ async function readConfig(path) {
   try {
     const info = await file.stat();
     if (!info.isFile() || info.uid !== process.getuid() || info.mode & 0o077 || info.size > 16 * 1024) refuse('CONFIG_NOT_PRIVATE');
-    return checkConfig(JSON.parse(await file.readFile('utf8')));
+    const config = checkConfig(JSON.parse(await file.readFile('utf8')));
+    for (const name of ['identity', 'knownHosts']) if (!await exists(config.ssh[name])) refuse('SSH_FILE_MISSING');
+    return config;
   } finally { await file.close(); }
 }
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Runs the Harness 724 panel alone on this computer: panel.sh offline | local | composer
+# Runs the Harness 724 panel alone on this computer: panel.sh offline | local | composer | cloud
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode="${1:-offline}"
-[[ "$mode" == offline || "$mode" == local || "$mode" == composer ]] || { echo "Usage: panel.sh offline|local|composer" >&2; exit 2; }
-[[ "$mode" == offline || "$(uname)" == Darwin ]] || { echo "This mode needs the owner's Mac." >&2; exit 2; }
+[[ "$mode" == offline || "$mode" == local || "$mode" == composer || "$mode" == cloud ]] || { echo "Usage: panel.sh offline|local|composer|cloud" >&2; exit 2; }
+[[ "$mode" == offline || "$mode" == cloud || "$(uname)" == Darwin ]] || { echo "This mode needs the owner's Mac." >&2; exit 2; }
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo "Node 24 or later is needed." >&2; exit 2; }
-: "${POSTIZ_HARNESS724_SCHEMA_ROOT:?Set the absolute path to the trusted Harness 724 checkout}"
+# The cloud rehearsal knows no Harness at all.
+[[ "$mode" == cloud ]] || : "${POSTIZ_HARNESS724_SCHEMA_ROOT:?Set the absolute path to the trusted Harness 724 checkout}"
 export H724_TEST_BUILD
 H724_TEST_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/postiz724-panel.XXXXXX")"
 export NODE_PATH="$H724_TEST_BUILD/modules:$PWD/node_modules${NODE_PATH:+:$NODE_PATH}"

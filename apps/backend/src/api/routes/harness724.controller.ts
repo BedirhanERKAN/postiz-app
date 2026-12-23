@@ -6,7 +6,7 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { isAbsolute, join, resolve } from 'node:path';
 import { PrismaService } from '../../../../../libraries/nestjs-libraries/src/database/prisma/prisma.service';
-import { cloudAccount, cloudLink, seal } from '../../services/harness724/cloud';
+import { cloudAccount, cloudChannels, cloudLink, seal } from '../../services/harness724/cloud';
 import type { CloudLink } from '../../services/harness724/cloud';
 import { checkStaged, choices, onLoopback, prepare, preview, testComposer } from '../../services/harness724/composer';
 import { discover, socialSites } from '../../services/harness724/discovery';
@@ -20,6 +20,7 @@ import type { Asset, Mcp } from '../../services/harness724/workflow';
 
 type Session = Request & { org?: { id: string }; user?: { id: string } };
 
+const cloudProviders = socialSites.get('instagram')?.providers ?? [];
 const socialProviders = [...socialSites.values()].flatMap(site => site.providers);
 
 function eligible(org: string, providers = [...sites.keys()]): Prisma.PostWhereInput {
@@ -94,8 +95,8 @@ export class Harness724Controller {
         ? withMacHarness(root, call => operation(test ? onLoopback(test, call) : call)) : withLocalHarness(root, operation) };
   }
 
-  // Postiz on a server, the owner's Chrome on their Mac. Only the three preview routes exist in this mode, for the one
-  // named owner. Nothing here reaches the Mac: it collects signed jobs itself, see tools/harness724/cloud-link.
+  // Postiz on a server, the owner's Chrome on their Mac. Only the list of allowed channels and the three preview routes
+  // exist in this mode, for the one named owner. Nothing here reaches the Mac: it collects signed jobs itself, see tools/harness724/cloud-link.
   private async cloudScope(req: Session) {
     const org = req.org?.id;
     const user = req.user?.id;
@@ -119,6 +120,17 @@ export class Harness724Controller {
 
   private previewAccess(req: Session): Promise<{ org: string; user: string; file: string; directory?: string; test?: string; link?: CloudLink }> {
     return process.env.POSTIZ_HARNESS724_MODE === 'cloud' ? this.cloudScope(req) : this.scope(req);
+  }
+
+  // The panel's whole choice in cloud mode. It comes from the owner's list and this database alone. Postiz's own channel
+  // list is not used, because loading that one can ask the social sites for permissions in the background.
+  private async cloudOptions({ org, link, test }: { org: string; link: CloudLink; test?: string }) {
+    const rows = await this.db.integration.findMany({
+      where: { id: { in: link.channels.map(item => item.integration) }, organizationId: org, disabled: false, deletedAt: null,
+        inBetweenSteps: false, refreshNeeded: false, providerIdentifier: { in: cloudProviders } },
+      select: { id: true, name: true, profile: true },
+    });
+    return { mode: 'cloud', drafts: [] as never[], pilotEnabled: false, profiles: [] as never[], test: Boolean(test), channels: cloudChannels(link, rows) };
   }
 
   private async withStore<S extends { close(): void }, T>(open: () => S, operation: (store: S) => Promise<T> | T) {
@@ -146,6 +158,7 @@ export class Harness724Controller {
   @Get()
   @Header('Cache-Control', 'no-store')
   async options(@Req() req: Session) {
+    if (process.env.POSTIZ_HARNESS724_MODE === 'cloud') return this.cloudOptions(await this.cloudScope(req));
     const { org, directory, harness } = await this.scope(req);
     const drafts = await this.db.post.findMany({
       where: eligible(org), take: 100, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
@@ -300,7 +313,7 @@ export class Harness724Controller {
     return this.withStore(open, async store => {
       const chosen = previewFiles(files);
       const channel = await this.db.integration.findFirst({
-        where: { id: integrationId, organizationId: org, disabled: false, deletedAt: null, inBetweenSteps: false },
+        where: { id: integrationId, organizationId: org, disabled: false, deletedAt: null, inBetweenSteps: false, ...(link && { refreshNeeded: false }) },
         select: { providerIdentifier: true, internalId: true, profile: true },
       });
       if (!channel) throw new NotFoundException('CHANNEL_UNKNOWN');

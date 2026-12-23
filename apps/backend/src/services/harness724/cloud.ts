@@ -39,6 +39,17 @@ export function cloudAccount({ channels }: CloudLink, integration: string, profi
   return account;
 }
 
+// What the panel may offer: listed channels that are active and still carry the listed name. Any other one is left out.
+export function cloudChannels(link: CloudLink, rows: { id: string; name: string; profile: string | null }[]) {
+  return link.channels.flatMap(({ integration, profile, account }) => {
+    const row = rows.find(item => item.id === integration);
+    try {
+      if (row) return [{ id: row.id, name: row.name, profile, account: cloudAccount(link, row.id, profile, 'handle:' + account, row.profile), target: 'handle:' + account }];
+    } catch { /* The names do not agree. */ }
+    return [];
+  });
+}
+
 export function seal({ link, key }: CloudLink, who: { org: string; operator: string; integration: string }, request: { createdAt: string }) {
   const payload = JSON.stringify({ purpose: 'postiz-preview130-cloud', version: 1, link, ...who,
     expiresAt: new Date(Date.parse(request.createdAt) + sealedMs).toISOString(), request });

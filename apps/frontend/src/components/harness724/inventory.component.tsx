@@ -38,6 +38,9 @@ type Channel = {
   id: string; name: string; identifier: string; internalId: string; display: string | null;
   disabled: boolean; inBetweenSteps: boolean; refreshNeeded: boolean;
 };
+// What a preview needs to know about an account. In cloud mode an entry belongs to one channel of the owner's list.
+type PreviewTarget = Pick<Target, 'key' | 'profile' | 'platform' | 'label' | 'handle' | 'target' | 'last' | 'state'> & { channel?: string };
+export type CloudChannel = { id: string; name: string; profile: string; account: string; target: string };
 type Media = { name: string; type: string; size: number; sha256: string; colors?: string[]; bytes: Blob };
 type ChannelRun = {
   id: string; status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
@@ -299,6 +302,24 @@ const runReasons: Record<string, string> = {
   CLEANUP_UNPROVEN: 'It is not certain that everything was closed again. Check Chrome.',
   BRIDGE_STOPPED: 'The preview bridge stopped before the end. Check Chrome.',
 };
+// Here the panel is on a server and the bridge on the owner's Mac, joined by tools/harness724/cloud-link.
+const cloudReasons: Record<string, string> = {
+  BRIDGE_NOT_RUNNING: 'Your Mac is not connected, or its preview bridge is not running. Start the bridge and the link there, then try again.',
+  BRIDGE_MODE: 'Your Mac runs a test bridge and this server is not in test mode, or the other way round. Start the matching one, then try again.',
+  MEDIA_LIMIT: 'Too many handed-over files were never used. Remove the old ones from “preview130” in the Harness hand-off folder on the server, then try again.',
+  REQUEST_EXPIRED: 'Your Mac did not collect the request in time. Check the link there, then try again.',
+  TARGET_UNCONFIRMED: 'This channel, profile and account are not on the list of this server.',
+  TARGET_NOT_ALLOWED: 'Your Mac does not allow this channel, profile and account.',
+  SIGNATURE_INVALID: 'Your Mac could not prove that the request came from this server. Compare the signing key on both sides.',
+  OWNER_MISMATCH: 'Your Mac belongs to another Postiz user.',
+  REQUEST_REPLAYED: 'Your Mac already had this request. Nothing was repeated.',
+  LINK_LOST: 'The connection to your Mac broke before the files had arrived.',
+  JOB_NOT_WRITTEN: 'Your Mac could not save the request.',
+  CANCELLED_BY_PANEL: 'The preview was stopped, for example because the connection to your Mac broke.',
+};
+const reasonText = (code: string, cloud?: boolean) => (cloud ? cloudReasons[code] : undefined) ?? runReasons[code];
+// Texts of the panel and of the backend name the Mac they run on. A server is not that Mac.
+const onMac = (text: string, cloud?: boolean) => cloud ? text.replace(/\bthis Mac\b/g, 'your Mac') : text;
 const isOpen = (run?: ChannelRun) => run?.status === 'WAITING' || run?.status === 'RUNNING';
 const runId = /^[\w-]{1,100}$/;
 const runPath = (id: string) => '/harness724/preview130/' + id;
@@ -391,7 +412,7 @@ const LocalPreview: FC<{ item: Media }> = ({ item }) => {
     : <img alt={'Your file ' + item.name} src={url} className="max-h-48 max-w-full self-start" onError={() => setFailed(true)} />;
 };
 
-const ChannelRunStatus: FC<{ started: Started; dismiss: () => void }> = ({ started, dismiss }) => {
+const ChannelRunStatus: FC<{ started: Started; cloud?: boolean; dismiss: () => void }> = ({ started, cloud, dismiss }) => {
   const { data: run, error } = useChannelRun(started.id);
   const checks = ([['Image', 'image/png', run?.imageVerified], ['Video', 'video/mp4', run?.videoVerified]] as const)
     .filter(([, type, verified]) => started.types.includes(type) || verified !== undefined);
@@ -400,22 +421,22 @@ const ChannelRunStatus: FC<{ started: Started; dismiss: () => void }> = ({ start
   const reason = run?.reason && /^[A-Z0-9_]{1,60}$/.test(run.reason) ? run.reason : '';
   return <div role="status" className="flex flex-col gap-1 rounded border p-3">
     <span className="break-all">{started.title}</span>
-    {run && <span>{run.status === 'VERIFIED' && !proven ? 'Not every preview was confirmed. Look at Chrome before you do anything else.' : stages[run.status]}</span>}
+    {run && <span>{run.status === 'VERIFIED' && !proven ? 'Not every preview was confirmed. Look at Chrome before you do anything else.' : onMac(stages[run.status], cloud)}</span>}
     {run && !isOpen(run) && run.status !== 'REFUSED' && checks.map(([label, type, verified]) =>
       <span key={type}>{label} preview: {verified === true ? 'confirmed' : 'not confirmed'}</span>)}
-    {reason && <span>{runReasons[reason] ?? outcomes[reason] ?? 'Reason: ' + reason}</span>}
-    {typeof run?.notice === 'string' && run.notice && <span className="break-all">{run.notice.slice(0, 300)}</span>}
+    {reason && <span>{onMac(reasonText(reason, cloud) ?? outcomes[reason] ?? 'Reason: ' + reason, cloud)}</span>}
+    {typeof run?.notice === 'string' && run.notice && <span className="break-all">{onMac(run.notice.slice(0, 300), cloud)}</span>}
     {error ? <span>The status could not be read. The preview may still be running. Nothing is repeated.</span> : !run && <span>Reading the status…</span>}
     {(error || (run && !isOpen(run))) && <button className={button + ' self-start'} onClick={dismiss}>Close this result</button>}
   </div>;
 };
 
 // One explicit preview for a Postiz channel. There is no way from here to a draft, a schedule or a post.
-const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: string[];
-  act: (label: string, operation: () => Promise<void>) => Promise<void> }> = ({ data, busy, profiles, act }) => {
+type ChannelPreviewProps = { data: { platforms: string[]; targets: PreviewTarget[] }; busy: boolean; profiles: string[];
+  act: (label: string, operation: () => Promise<void>) => Promise<void> };
+const ChannelPreviewSection: FC<ChannelPreviewProps & { list?: Channel[]; cloud?: boolean }> = ({ data, busy, profiles, act, list, cloud }) => {
   const request = useFetch();
   const { mutate } = useSWRConfig();
-  const { data: list } = useIntegrationList();
   const [channelId, setChannelId] = useState('');
   const [profile, setProfile] = useState('');
   const [key, setKey] = useState('');
@@ -433,10 +454,10 @@ const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: stri
   }, []);
 
   const platformOf = (item: Channel) => data.platforms.find(platform => previewSites[platform]?.includes(item.identifier));
-  const channels = ((list ?? []) as Channel[]).filter(item => !item.disabled && !item.inBetweenSteps && !item.refreshNeeded && platformOf(item));
+  const channels = (list ?? []).filter(item => !item.disabled && !item.inBetweenSteps && !item.refreshNeeded && platformOf(item));
   const channel = channels.find(item => item.id === channelId);
   const platform = channel && platformOf(channel);
-  const targets = data.targets.filter(item => item.platform === platform && item.profile === profile && item.state === 'SEEN');
+  const targets = data.targets.filter(item => item.platform === platform && item.profile === profile && item.state === 'SEEN' && (!item.channel || item.channel === channelId));
   const target = targets.find(item => item.key === key);
   const handle = (value?: string | null) => (value ?? '').replace(/^@/, '').toLowerCase();
   const identity = !channel || !target ? '' : target.target === 'id:' + channel.internalId ? 'ID_MATCH'
@@ -463,9 +484,9 @@ const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: stri
   });
   const refusal = async (response: Response, fallback: string) => {
     const { message } = await response.json().catch(() => ({ message: '' }));
-    return new Error((typeof message === 'string' && (runReasons[message] ?? errors[message])) || fallback);
+    return new Error((typeof message === 'string' && (reasonText(message, cloud) ?? errors[message])) || fallback);
   };
-  const show = (integrationId: string, chosen: Target) => attempt('Handing the files to Browser Harness…', async () => {
+  const show = (integrationId: string, chosen: PreviewTarget) => attempt('Handing the files to Browser Harness…', async () => {
     setCheckedFor('');
     for (const { bytes, name, type, size, sha256 } of media) {
       const response = await request(runPath('media') + '?' + new URLSearchParams({ name, type, size: String(size), sha256 }), {
@@ -496,7 +517,7 @@ const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: stri
   return <>
     <h3 className="font-semibold">Preview a post for a Postiz channel</h3>
     <p>Shows one image, one video or both in the composer of the real site in your Chrome, checks the preview and discards it. Only Instagram is supported, and you approve each
-      preview on this Mac. It never continues, shares, schedules, saves a draft or switches accounts. The site can read the files as soon as they are added.</p>
+      preview on {cloud ? 'your' : 'this'} Mac. It never continues, shares, schedules, saves a draft or switches accounts. The site can read the files as soon as they are added.</p>
     <label className="flex flex-col gap-1">Postiz channel
       <select className={field} value={channel ? channelId : ''} disabled={busy} onChange={event => {
         setChannelId(event.target.value);
@@ -517,7 +538,7 @@ const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: stri
     </label>
     {channel && profile && <label className="flex flex-col gap-1">Account in this profile
       <select className={field} value={target ? key : ''} disabled={busy} onChange={event => setKey(event.target.value)}>
-        <option value="">{targets.length ? 'Select an account' : 'No current account was read. Refresh ' + names[platform!] + ' in this profile first'}</option>
+        <option value="">{targets.length ? 'Select an account' : cloud ? 'This channel is not listed for this profile' : 'No current account was read. Refresh ' + names[platform!] + ' in this profile first'}</option>
         {targets.map(item => <option key={item.key} value={item.key}>{item.label} · {item.target}</option>)}
       </select>
     </label>}
@@ -544,11 +565,35 @@ const ChannelPreviewSection: FC<{ data: Inventory; busy: boolean; profiles: stri
     </label>
     {problem && <p role="alert">{problem}</p>}
     <button className={button + ' self-start'} disabled={busy || !checked || waiting} onClick={() => void show(channel!.id, target!)}>Show preview only</button>
-    {started && <ChannelRunStatus started={started} dismiss={() => {
+    {started && <ChannelRunStatus started={started} cloud={cloud} dismiss={() => {
       sessionStorage.removeItem(startedKey);
       setStarted(undefined);
     }} />}
   </>;
+};
+
+const ListedChannelPreview: FC<ChannelPreviewProps> = props => {
+  const { data: list } = useIntegrationList();
+  return <ChannelPreviewSection {...props} list={list as Channel[] | undefined} />;
+};
+
+// The panel of a server. It knows only the channels that the owner listed there, and loads no other list.
+export const CloudPreviewComponent: FC<{ channels: CloudChannel[]; test: boolean }> = ({ channels, test }) => {
+  const [step, setStep] = useState('');
+  const act = async (label: string, operation: () => Promise<void>) => {
+    setStep(label);
+    await operation().finally(() => setStep(''));
+  };
+  const list = channels.filter((item, index) => channels.findIndex(other => other.id === item.id) === index).map(({ id, name, account }): Channel =>
+    ({ id, name, identifier: 'instagram', internalId: '', display: account, disabled: false, inBetweenSteps: false, refreshNeeded: false }));
+  const targets = channels.map(({ id, profile, account, target }): PreviewTarget =>
+    ({ key: JSON.stringify([id, profile, target]), channel: id, profile, platform: 'instagram', label: '@' + account, handle: account, target, last: '', state: 'SEEN' }));
+  return <section className="flex flex-col gap-4">
+    {test && <p>Test mode. Only a test bridge without Chrome is accepted, and every account is fictional.</p>}
+    {!channels.length && <p role="alert">No channel can be previewed. The list on this server, the active Instagram channel and its name must agree.</p>}
+    <div role="status">{step}</div>
+    <ChannelPreviewSection data={{ platforms: ['instagram'], targets }} list={list} profiles={[...new Set(channels.map(item => item.profile))]} busy={Boolean(step)} act={act} cloud />
+  </section>;
 };
 
 const ComposerSection: FC<{ data: Inventory; busy: boolean;
@@ -731,7 +776,7 @@ export const InventoryComponent: FC<{ profiles: string[] }> = ({ profiles }) => 
       </div>)}
 
       {data.enterable.length > 0 && <PreviewSection data={data} busy={busy} profiles={profiles} preview={preview} />}
-      {data.composer && <ChannelPreviewSection data={data} busy={busy} profiles={profiles} act={act} />}
+      {data.composer && <ListedChannelPreview data={data} busy={busy} profiles={profiles} act={act} />}
       {data.composer && <ComposerSection data={data} busy={busy} prepare={prepare} clear={clear} />}
 
       <h3 className="font-semibold">Intended target of a draft</h3>

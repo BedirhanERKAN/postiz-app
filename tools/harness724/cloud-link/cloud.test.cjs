@@ -27,7 +27,12 @@ before(async () => {
   class TestModule {}
   Module({ controllers: [Harness724Controller], providers: [{ provide: PrismaService, useValue: {
     userOrganization: { findFirst: async ({ where }) => { assert.deepEqual(where.role.in, ['SUPERADMIN']); return where.organizationId === 'org' ? { id: 'm' } : null; } },
-    integration: { findFirst: async ({ where }) => channels.find(item => item.id === where.id) ?? null },
+    integration: { findFirst: async ({ where }) => { assert.equal(where.refreshNeeded, false); return channels.find(item => item.id === where.id) ?? null; },
+      findMany: async ({ where, select }) => {
+        // Credentials of a channel are never read.
+        assert.deepEqual([where.organizationId, where.disabled, where.deletedAt, where.inBetweenSteps, where.refreshNeeded, Object.keys(select)], ['org', false, null, false, false, ['id', 'name', 'profile']]);
+        return channels.filter(item => where.id.in.includes(item.id) && where.providerIdentifier.in.includes(item.providerIdentifier)).map(({ id, name, profile }) => ({ id, name, profile }));
+      } },
   } }] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.use((req, _res, next) => { req.user = { id: req.headers['x-user'] ?? 'owner' }; req.org = { id: req.headers['x-org'] ?? 'org' }; next(); });
@@ -45,7 +50,7 @@ beforeEach(() => {
   writeFileSync(join(base, 'cloud.json'), JSON.stringify({ version: 1, link: 'pilot', key: join(base, 'key.pem'), channels: [allowed] }), { mode: 0o600 });
   config = { version: 1, link: 'pilot', dir: mac, operator: 'owner', key: keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'), channels: [allowed],
     ssh: { host: 'cloud.invalid', port: 22, user: 'preview', identity: '/none/id', knownHosts: '/none/known hosts' } };
-  channels = [{ id: 'ig', providerIdentifier: 'instagram', internalId: '1', profile: 'Kurgu.Kahve' }, { id: 'other', providerIdentifier: 'instagram', internalId: '2', profile: 'baska' }];
+  channels = [{ id: 'ig', name: 'Kurgu Kahve', providerIdentifier: 'instagram', internalId: '1', profile: 'Kurgu.Kahve', token: 'canary' }, { id: 'other', providerIdentifier: 'instagram', internalId: '2', profile: 'baska' }];
   Object.assign(process.env, { POSTIZ_HARNESS724_MODE: 'cloud', POSTIZ_HARNESS724_OWNER: 'owner', POSTIZ_HARNESS724_LEDGER: join(base, 'runs.sqlite'), POSTIZ_HARNESS724_HANDOFF: join(base, 'handoff'),
     POSTIZ_HARNESS724_PREVIEW130_DIR: cloud, POSTIZ_HARNESS724_CLOUD_LINK: join(base, 'cloud.json'), POSTIZ_HARNESS724_TEST_COMPOSER: 'http://127.0.0.1:4725' });
   stops = [];
@@ -175,12 +180,26 @@ test('cloud link: the cloud routes accept only the owner, the listed channel and
   assert.deepEqual(readdirSync(cloud), ['bridge.json']);
 });
 
+test('cloud link: the panel gets only listed, active channels that still carry the listed name', async () => {
+  assert.deepEqual(await send(''), { status: 200, body: { mode: 'cloud', drafts: [], pilotEnabled: false, profiles: [], test: true,
+    channels: [{ id: 'ig', name: 'Kurgu Kahve', profile: 'Test', account: 'kurgu.kahve', target: 'handle:kurgu.kahve' }] } });
+  for (const headers of [{ 'x-user': 'someone' }, { 'x-org': 'stranger' }, { impersonate: 'owner' }]) assert.equal((await send('', undefined, headers)).status, 403);
+  channels[0].profile = 'renamed';
+  assert.deepEqual((await send('')).body.channels, []);
+  channels[0].profile = null;
+  assert.deepEqual((await send('')).body.channels, []);
+  channels = [];
+  assert.deepEqual((await send('')).body.channels, []);
+  writeFileSync(join(base, 'cloud.json'), '{}');
+  assert.equal((await send('')).status, 503);
+});
+
 test('cloud link: fixed ssh arguments, a strict config, bounded lines and nothing extra in a report', async () => {
   const args = link.sshArguments(config.ssh);
   assert.deepEqual(args.slice(-3), ['--', 'cloud.invalid', 'postiz-preview130']);
   for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'ClearAllForwardings=yes', 'IdentityAgent=none', 'UserKnownHostsFile="/none/known hosts"']) assert.ok(args.includes(option), option);
   assert.equal(link.checkConfig(config), config);
-  for (const change of [{ command: 'x' }, { channels: [] }, { key: 'AAAA' }, { ssh: { ...config.ssh, host: '-oProxyCommand=x' } }, { ssh: { ...config.ssh, options: [] } }]) assert.throws(() => link.checkConfig({ ...config, ...change }), /CONFIG_INVALID/);
+  for (const change of [{ command: 'x' }, { channels: [] }, { key: 'AAAA' }, { ssh: { ...config.ssh, host: '-oProxyCommand=x' } }, { ssh: { ...config.ssh, options: [] } }, { ssh: { ...config.ssh, identity: '/x/${HOME}' } }]) assert.throws(() => link.checkConfig({ ...config, ...change }), /CONFIG_INVALID/);
   const report = link.outgoing({ version: 1, job: 'j', seq: 1, state: 'DONE', reason: 'see https://x', cookie: 'canary', files: [{ name: 'a.png', type: 'image/png', attached: 'NO', path: 'canary' }], cleanup: { tabs: 'NONE', lease: 'NONE', tabId: 'canary' } });
   assert.doesNotMatch(JSON.stringify(report), /canary|https/);
 
@@ -197,8 +216,12 @@ test('cloud link: the documented commands work, and stopping the link discards t
   const { execFileSync, spawnSync } = require('node:child_process');
   const printed = execFileSync(process.env.H724_CLOUD_NODE ?? process.execPath, [join(__dirname, 'end.mjs'), 'keygen', '--key', join(base, 'new.pem')], { encoding: 'utf8' });
   const path = join(base, 'link.json');
-  const check = mode => { writeFileSync(path, JSON.stringify({ ...config, key: printed.trim().split('\n').at(-1) })); require('node:fs').chmodSync(path, mode);
+  const ssh = { ...config.ssh, identity: join(base, 'id'), knownHosts: join(base, 'known_hosts') };
+  const check = mode => { writeFileSync(path, JSON.stringify({ ...config, ssh, key: printed.trim().split('\n').at(-1) })); require('node:fs').chmodSync(path, mode);
     return spawnSync(process.execPath, [join(__dirname, 'link.mjs'), 'check', '--config', path], { encoding: 'utf8' }); };
+  // A missing key ends here and never turns into another key.
+  assert.equal(check(0o600).stderr, 'SSH_FILE_MISSING\n');
+  for (const file of [ssh.identity, ssh.knownHosts]) writeFileSync(file, 'synthetic', { mode: 0o600 });
   assert.deepEqual([check(0o600).stdout, check(0o644).stderr], ['Allowed: @kurgu.kahve in Chrome profile Test\n', 'CONFIG_NOT_PRIVATE\n']);
 
   const id = await begin('ok', '300');
