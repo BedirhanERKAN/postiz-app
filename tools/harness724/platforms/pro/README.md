@@ -1,0 +1,108 @@
+# LinkedIn page and X: last screen before publishing
+
+`prepare(driver, input)` in `index.mjs` fills one post (text, hashtags, pictures or one video) into the composer of a
+LinkedIn company page or an X account, in the owner's own Chrome through Browser Assistants. It stops on the last screen
+with the publish button visible and **not pressed**. The owner looks at the tab and decides.
+
+It uses no social platform API, no Playwright, no cookies and no Postiz service, database or queue. Nothing calls it yet.
+
+**Not tried on real LinkedIn or X.** The page addresses, labels and window structure below are assumptions until the
+supervised Mac test. A page that looks different ends with a reason and is not guessed at.
+
+## Input
+
+```js
+{ platform: 'linkedin', profile: '<Chrome profile>', account: '<company page number>', accountName: '<page name>',
+  text: '…', hashtags: ['etiket'], files: [{ name: 'a.png', type: 'image/png', size: 1234, sha256: '<64 hex>' }] }
+```
+
+- `platform`: `linkedin` (company pages only) or `x`. For X, `account` is the handle without `@` and `accountName` is not used.
+- `text` is trimmed. Hashtags that are not in it yet follow after an empty line.
+- X: 280 weighted characters. LinkedIn: 2000, because Harness compares no more than that (LinkedIn itself allows 3000).
+- Up to four PNG/JPEG, or one MP4, 5 MiB together. The names are those of the files staged for Harness.
+- `sha256` is only checked for its form. Harness compares the file with the digest **in the owner's rule**, so the caller
+  must make sure that both are the same.
+
+## Driver
+
+```js
+{
+  tools: ['health', 'new_tab', …],      // tools/list of this session, without "browser_"
+  async call(tool, args) { … },         // browser_<tool>; returns structuredContent
+  signal, time,                         // optional: AbortSignal, { settle, polls, media }
+}
+```
+
+- `call` passes `args` on unchanged and once. It never retries.
+- A tool error is thrown as an error with `code` set to the code from Harness (`structuredContent.error.code`). Without a code
+  the outcome counts as uncertain.
+- `tools` must be the real list. Harness offers `browser_upload_file` only while an owner's rule allows it, and without it a post
+  with files ends as `UPLOAD_NOT_PERMITTED` before a page is opened.
+- Needed: `health`, `new_tab`, `navigate`, `snapshot`, `verify`, `click`, `fill`, `close_tab`, and `upload_file` for files.
+- One MCP session for the whole job, **kept open while the owner looks**. Harness ties tabs to the session, so another one
+  cannot close them.
+- An ordinary `server/stdio.mjs <label>` session of the `local` client. `scripts/preview-session.mjs` and `--upload-lease`
+  do not work: they do not offer `verify` and `fill`, and a session that asked for a lease may not type.
+
+`discard(driver, { profile, tabId })` closes the tab afterwards and returns whether that is confirmed.
+
+## Result
+
+`prepare` always resolves. The result holds no text, account, address or file name.
+
+| `outcome` | Meaning |
+| --- | --- |
+| `READY` | Account, whole text, media and an enabled publish button were seen twice in a row. The tab `tabId` stays open |
+| `STOPPED` | Nothing was given to the page. Own tabs are closed |
+| `REVIEW` | Text or a file reached or may have reached the page, or a tab may still be open. Look in Chrome first. Never repeat automatically |
+
+| Field | Values |
+| --- | --- |
+| `reason` | `null` only for `READY`, otherwise a code |
+| `account` | `UNVERIFIED`, `VERIFIED` |
+| `text` | `NONE`, `UNCERTAIN`, `EXACT` |
+| `media` | `NONE`, `UNCERTAIN`, `GIVEN` (handed over), `SHOWN` (the composer shows its media controls) |
+| `finalButton` | `NOT_SEEN`, `ENABLED_NOT_PRESSED` |
+| `tabs` | `NONE`, `OPEN`, `CLOSED`, `UNVERIFIED` |
+
+`SHOWN` does not prove that a video plays or that the picture is the right one. That is for the owner to see.
+
+## What it does
+
+**X.** Reads the handle from the profile link on a fresh `/home`, then closes that tab. Opens `x.com/intent/post?text=…`, X's own
+share address, which fills the composer. Files go to the one file field inside the window. Then the handle is read again from
+a fresh page. It presses and types nothing on X. The text is part of the address, so it can also be in the Chrome history.
+
+**LinkedIn.** Opens `/company/<number>/admin/dashboard/`, which only admins of that page can. Follows the one "Create post" link to
+the same page number, or presses "Start a post". The composer has to be empty and name the page. For files it presses "Add media",
+gives the files once and presses "Next" once in the media step. The text comes last, with one `fill`.
+
+The only buttons it can press are "Start a post", "Add media" and "Next", in English or Turkish. Publish, schedule and draft
+buttons are never pressed, and `press` (keys) is not used.
+
+## Owner's permission
+
+This adapter asks for no permission and changes no rule. The 10-minute upload lease of Browser Assistants covers Instagram only.
+A file for LinkedIn or X therefore needs a `localUploads` rule for exactly that profile, origin (`https://www.linkedin.com` or
+`https://x.com`) and digest, with `traffic: "off"` for the profile. Only the owner can decide on it. Until then only text can work.
+
+## Check first on the Mac
+
+1. Does LinkedIn's "Add media" open the macOS file dialog? Harness cannot close it. If it does, stop: files on LinkedIn need another way.
+2. Do LinkedIn's editor and its "Post" button accept the text from `fill`, with its line breaks?
+3. Does `x.com/intent/post` show the text in a window with one editor and one file field?
+4. The exact names of the buttons, also in Turkish. Unknown names end as `FILE_INPUT_UNKNOWN`, `MEDIA_UNVERIFIED` or `FINAL_SCREEN_UNVERIFIED`.
+5. Does closing the tab leave a draft on LinkedIn or X?
+6. Chrome may not load a video in a tab that was never in front, which would end as `MEDIA_UNVERIFIED`.
+
+Start with text only, then one picture, then one video.
+
+## Tests
+
+```sh
+node --test tools/harness724/platforms/pro/pro.test.mjs
+POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/platforms/pro/real.test.mjs
+```
+
+The first one uses `fake-driver.mjs` alone. The second one checks every call against the real tool schemas and runs the real page script
+of Browser Assistants on two fictional pages in jsdom. The gateway, the owner's rules and Chrome are not part of either.
