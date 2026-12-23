@@ -23,6 +23,8 @@ const FINAL = ['post', 'share', 'gonder', 'gonderi', 'gonderi yayinla', 'gonderi
 const PROFILE = ['profile', 'profil'];
 const CREATE = ['create post', 'gonderi olustur'], START = ['start a post', 'gonderi baslat'];
 const ADD_MEDIA = ['add media', 'medya ekle'], NEXT = ['next', 'ileri'];
+// What may follow the page's name on the button that says who posts.
+const AUDIENCE = /^(?:post to|posting|visible|anyone|public|herkes|herkese|gorunur|acik)(?: |$)/;
 const MEDIA = '(?:media|medya\\w*|photo|image|video\\w*|fotograf\\w*|gorsel\\w*|resm\\w*|resim|preview|onizleme\\w*)';
 const REMOVE = new RegExp(`^(?:remove|delete) .*\\b${MEDIA}|\\b${MEDIA} .*\\b(?:kaldir|sil)$`);
 const MEDIA_CONTROL = new RegExp(`${REMOVE.source}|^edit .*\\b${MEDIA}|\\b${MEDIA} .*\\bduzenle$`);
@@ -31,6 +33,7 @@ const LOGIN = /^\/(?:login|uas\/login|authwall|checkpoint|i\/flow\/login|account
 // Answers Harness gives before the page can have received anything. Anything else is uncertain.
 const REFUSALS = ['TOOL_NOT_ALLOWED', 'INVALID_ARGUMENTS', 'DOMAIN_DENIED', 'READ_ONLY', 'PROFILE_DISABLED', 'PREVIEW_ONLY', 'CAPABILITY_UNAVAILABLE', 'BROWSER_BUSY',
   'STALE_SNAPSHOT', 'STALE_REFERENCE', 'HUMAN_INPUT_REQUIRED', 'ELEMENT_NOT_VISIBLE', 'ELEMENT_DISABLED', 'ELEMENT_OFFSCREEN', 'ELEMENT_COVERED', 'ELEMENT_READONLY', 'NOT_TEXT_FIELD',
+  'APPROVAL_EXPIRED', 'CANCELLED_BY_PANEL', 'CANCELLED_BY_OWNER', 'PUBLISH_LOCKED', 'ACCOUNT_LOCKED', 'FILE_CHANGED', 'UPLOAD_UNAVAILABLE',
   'UPLOAD_DENIED', 'UPLOAD_FILE_INVALID', 'UPLOAD_TARGET_REJECTED', 'UPLOAD_ACCEPT_MISMATCH', 'UPLOAD_EXPIRED'];
 
 class Stop extends Error {}
@@ -43,7 +46,8 @@ export function plainName(value) {
 const named = (items, names) => items.filter(item => names.includes(plainName(item.name)));
 const buttons = items => items.filter(item => item.role === 'button' && item.ref);
 const ready = items => items.filter(item => !item.disabled);
-const isDialog = item => ['dialog', 'alertdialog'].includes(item.role) || item.tag === 'dialog';
+export const mayPress = item => item.role === 'button' && !item.disabled && !FINAL.includes(plainName(item.name)) && [START, ADD_MEDIA, NEXT].flat().includes(plainName(item.name));
+export const isDialog = item => ['dialog', 'alertdialog'].includes(item.role) || item.tag === 'dialog';
 
 // X counts most scripts as one, emoji and the rest as two and every link as 23. X itself has the
 // last word: its button stays off when a text is too long.
@@ -63,6 +67,16 @@ const SITES = {
   x: { origin: 'https://x.com', account: /^[A-Za-z0-9_]{1,15}$/ },
 };
 const intent = body => `${SITES.x.origin}/intent/post?text=${encodeURIComponent(body)}`;
+const admin = account => `${SITES.linkedin.origin}/company/${account}/admin/`;
+// Every address a job may open. The driver holds the adapter to them.
+export const addresses = ({ platform, account, body }) => platform === 'x'
+  ? { home: SITES.x.origin + '/home', compose: body ? intent(body) : SITES.x.origin + '/compose/post', next: [] }
+  : { home: admin(account) + 'dashboard/', compose: null, next: ['', '?share=true'].map(query => admin(account) + 'page-posts/published/' + query) };
+// Every profile link of the page names this account. Null while there is none.
+export function ownAccount(items, { origin, account }) {
+  const links = named(items, PROFILE).filter(item => item.href);
+  return links.length ? links.every(link => link.href.toLowerCase() === `${origin}/${account}`.toLowerCase()) : null;
+}
 
 // Everything about the request that can be refused without a browser.
 export function readInput(input) {
@@ -76,6 +90,8 @@ export function readInput(input) {
   if (!Array.isArray(hashtags) || hashtags.some(tag => typeof tag !== 'string' || !/^#?(?=.*\p{L})[\p{L}\p{M}\p{N}_]{1,100}$/u.test(tag))) stop('HASHTAG_INVALID');
   const known = new Set((text.match(/#[\p{L}\p{M}\p{N}_]+/gu) ?? []).map(tag => tag.toLowerCase())), tags = [];
   for (const tag of hashtags.map(value => '#' + value.replace(/^#/, ''))) if (!known.has(tag.toLowerCase())) { known.add(tag.toLowerCase()); tags.push(tag); }
+  // Nothing is trimmed: the page gets exactly the text that was approved.
+  if (text.trim() && text !== text.trim()) stop('TEXT_INVALID');
   const body = [text.trim(), tags.join(' ')].filter(Boolean).join('\n\n');
   // Harness compares at most 2000 characters, so a longer text could not be proven.
   if (body.length > 2000 || (platform === 'x' && (weight(body) > 280 || intent(body).length > 8000))) stop('TEXT_TOO_LONG');
@@ -89,7 +105,7 @@ export function readInput(input) {
   const video = files.some(file => file.type === 'video/mp4');
   if (video && files.length > 1) stop('MEDIA_MIX_UNSUPPORTED');
   if (!body && !files.length) stop('POST_EMPTY');
-  return { platform, profile, account, accountName, origin: site.origin, body, files: files.map(({ name, type }) => ({ name, type })), video };
+  return { platform, profile, account, accountName, origin: site.origin, body, files: files.map(({ name, type, size, sha256 }) => ({ name, type, size, sha256 })), video };
 }
 
 // Resolves in any case: READY leaves the tab open on the final screen, anything else closes it.
@@ -148,7 +164,7 @@ export async function prepare(driver, input) {
   }
   const composer = seen => seen.dialog && seen.editors.length === 1;
   // Every press goes through here. A publish button is refused whatever the caller was looking for.
-  const press = (tab, seen, item) => FINAL.includes(plainName(item.name)) || ![START, ADD_MEDIA, NEXT].flat().includes(plainName(item.name)) ? stop('PRESS_REFUSED') : call('click', { profile: job.profile, tabId: tab.tabId, snapshotId: seen.snapshotId, ref: item.ref });
+  const press = (tab, seen, item) => !mayPress(item) ? stop('PRESS_REFUSED') : call('click', { profile: job.profile, tabId: tab.tabId, snapshotId: seen.snapshotId, ref: item.ref });
 
   // One transfer into the only file field of the window. Never repeated.
   async function attach(tab, seen) {
@@ -172,7 +188,7 @@ export async function prepare(driver, input) {
     // X has one signed-in account for each page load. Its own menu names it.
     x: {
       async identify() {
-        const tab = await enter(job.origin + '/home');
+        const tab = await enter(addresses(job).home);
         await until(tab, time.polls, 'IDENTITY_UNKNOWN', ({ items, url }) => {
           if (url.pathname === '/') stop('LOGIN_REQUIRED');
           if (url.pathname !== '/home') stop('TARGET_PAGE_MISMATCH');
@@ -181,16 +197,16 @@ export async function prepare(driver, input) {
         await leave(tab.tabId);
       },
       own(items) {
-        const links = named(items, PROFILE).filter(item => item.href);
-        if (links.some(link => link.href.toLowerCase() !== `${job.origin}/${job.account}`.toLowerCase())) stop('IDENTITY_MISMATCH');
-        return links.length > 0;
+        const own = ownAccount(items, job);
+        if (own === false) stop('IDENTITY_MISMATCH');
+        return own === true;
       },
       here: ({ url, items }) => { sites.x.own(items); return ['/intent/post', '/compose/post'].includes(url.pathname); },
       // X's own share address fills the editor, so nothing is typed or pressed on X at all.
       async compose() {
         await sites.x.identify();
         if (job.body) result.text = 'UNCERTAIN';
-        const tab = await enter(job.body ? intent(job.body) : job.origin + '/compose/post')
+        const tab = await enter(addresses(job).compose)
           .catch(error => { if (REFUSALS.includes(error?.code)) result.text = 'NONE'; throw error; });
         result.tabId = tab.tabId;
         const seen = await until(tab, time.polls, 'COMPOSER_UNKNOWN', seen => sites.x.here(seen) && composer(seen));
@@ -209,15 +225,19 @@ export async function prepare(driver, input) {
     linkedin: {
       home: () => `/company/${job.account}/admin/dashboard/`,
       here: ({ url }) => url.pathname.startsWith(`/company/${job.account}/admin/`),
-      // The composer names who will post. The post's own text must not be mistaken for that.
-      acting({ dialog, inside }) {
-        const name = plainName(job.accountName), names = buttons(inside).map(item => plainName(item.name));
-        const title = plainName(dialog.name), typed = plainName(job.body);
-        names.push(typed && title.includes(typed.slice(0, 40)) ? title.slice(0, title.indexOf(typed.slice(0, 40))) : title);
-        return names.some(text => ` ${text.replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
+      // The button above the editor names who will post: this page and not the admin's own profile, nor another
+      // page whose name only begins the same.
+      acting({ inside, editors: [editor] }) {
+        const name = plainName(job.accountName);
+        return buttons(inside.slice(0, inside.indexOf(editor))).some(item => {
+          let rest = plainName(item.name);
+          if (rest !== name && !rest.startsWith(name + ' ')) return false;
+          while (rest === name || rest.startsWith(name + ' ')) rest = rest.slice(name.length).trim(); // The logo repeats the name.
+          return !rest || AUDIENCE.test(rest);
+        });
       },
       async compose() {
-        const tab = await enter(job.origin + sites.linkedin.home());
+        const tab = await enter(addresses(job).home);
         result.tabId = tab.tabId;
         const openers = seen => ready(buttons(seen.items)).filter(item => START.includes(plainName(item.name)));
         const link = ({ items }) => {
@@ -225,7 +245,7 @@ export async function prepare(driver, input) {
           if (found.size > 1) stop('COMPOSER_UNKNOWN');
           for (const href of found) {
             const next = new URL(href);
-            if (next.origin !== job.origin || next.pathname !== `/company/${job.account}/admin/page-posts/published/` || next.username || next.password || next.hash || !['', '?share=true'].includes(next.search)) stop('COMPOSER_UNKNOWN');
+            if (!addresses(job).next.includes(next.href)) stop('COMPOSER_UNKNOWN');
             return next.href;
           }
           return null;
