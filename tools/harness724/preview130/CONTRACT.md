@@ -203,7 +203,7 @@ private copy. jsdom stands in for Chrome, playback is simulated and the test use
 
 ## Limits
 
-- Not tried on real Instagram or in a real Chrome. The names of the controls are the ones recorded before.
+- Tried on real Instagram twice, on 23 December 2026, with one account and a Turkish page. Other layouts and languages are not proven.
 - Instagram can read or send a file from the moment it is attached, also if it is discarded afterwards.
 - An MP4 is shown only while its tab is in front. Without `--foreground` the bridge never brings a tab to the front.
 - Without `colors` a playing clip is only `MOVING`: some video moved, not proven to be this one.

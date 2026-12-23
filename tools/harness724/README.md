@@ -396,7 +396,9 @@ Nothing is deleted. The data stays in `H724_STACK_HOME` and the compiled pages i
 Only after the owner has approved this one run, with an account and files they named. In the first run on
 23 December 2026 the picture was confirmed. The clip reached the crop step, but its tab was not brought to the
 front within 90 seconds, so its playback is not proven on the real site. Both were discarded, the tabs were
-closed and the permission ended.
+closed and the permission ended. A second run the same day, with the clip alone and `--foreground`, brought its tab to
+the front once and proved the playback by time, frames and both colours. It was discarded, its tabs were closed and the
+permission ended. The Reels notice was absent in both runs.
 
 1. `browser-assistants status` must show 1.3.0 and the Chrome profile, `browser-assistants upload-lease status`
    must show `none`, and Chrome must be signed in to the intended account.
