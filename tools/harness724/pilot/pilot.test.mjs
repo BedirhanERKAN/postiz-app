@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { approve, checkScope, ORIGINS, restore, scopeDigest } from './pilot-owner.mjs';
 import { openPilot } from './pilot.mjs';
 import { adapters } from '../preview130/adapters.mjs';
@@ -16,14 +16,14 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 const until = async check => { for (const end = Date.now() + 5000; ; await pause(10)) { if (await check()) return; assert.ok(Date.now() < end, 'in time'); } };
 const POLICY = '{ "version": 1,\n  "block": ["bank.example"], "profiles": { "Test": { "traffic": "metadata" } } }\n';
 
-function setup({ policy = POLICY, request = {}, askMs = 1500 } = {}) {
+function setup({ policy = POLICY, request = {}, askMs = 1500, staleMs } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'h724-root-'))), folder = mkdtempSync(join(tmpdir(), 'h724-pilot-')), said = [], codes = [];
   chmodSync(root, 0o755);
   if (policy !== null) writeFileSync(join(root, 'policy.json'), policy, { mode: 0o644 });
   const job = { job: randomUUID(), platform: 'linkedin', profile: 'Test', account: '4242', label: 'Kurgu Kahve', kids: null, title: '', text: 'Sentetik #test\nİkinci satır 🙂', files: [{ name: 'photo-1.png', type: 'image/png', size: png.length, sha256: sha(png) }], ...request };
-  const pilot = openPilot({ root, approverUid: uid, pollMs: 10, askMs }, job, job.files.length ? png : null, folder);
+  const pilot = openPilot({ root, approverUid: uid, pollMs: 10, askMs, staleMs }, job, job.files.length ? png : null, folder);
   const stop = new AbortController();
-  const run = more => approve({ root, uid, userUid: uid, path: pilot.path, settleMs: 5, signal: stop.signal, say: text => said.push(text), confirm: async code => { codes.push(code); return code === pilot.code; }, ...more });
+  const run = more => approve({ root, uid, userUid: uid, path: pilot.path, settleMs: 5, media: true, signal: stop.signal, say: text => said.push(text), confirm: async code => { codes.push(code); return code === pilot.code; }, ...more });
   const read = name => JSON.parse(readFileSync(join(root, name), 'utf8')), text = () => existsSync(join(root, 'policy.json')) ? readFileSync(join(root, 'policy.json'), 'utf8') : null;
   return { root, folder, pilot, job, said, codes, stop, run, read, text, never: async () => null, scope: () => JSON.parse(readFileSync(pilot.path, 'utf8')).scope };
 }
@@ -46,6 +46,43 @@ test('the rule exists only between approval and use, and the old rules come back
   const answer = readFileSync(join(s.root, 'pilot724', s.pilot.requestId + '.json'), 'utf8');
   assert.ok(!answer.includes('Sentetik') && !answer.includes('4242'));
   await assert.rejects(s.run(), /REQUEST_CLOSED/, 'one approval, one use');
+});
+
+test('a post with a file is refused unless a test says otherwise, and nothing is written', async () => {
+  for (const media of [undefined, false, 'true', 1]) {
+    const s = setup();
+    await assert.rejects(s.run({ media }), /MEDIA_PILOT_CLOSED/);
+    assert.deepEqual([s.text(), s.said, s.codes, existsSync(join(s.root, 'pilot724')), existsSync(join(s.root, 'uploads'))], [POLICY, [], [], false, false]);
+  }
+  // The command has no way to say so.
+  const text = readFileSync(new URL('./pilot-owner.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(text.slice(text.indexOf('async function main')), /media/);
+  assert.doesNotMatch(readFileSync(new URL('../preview130/bridge.mjs', import.meta.url), 'utf8').match(/pilot: values\.pilot[^\n]+/)[0], /media/);
+});
+
+test('an approval serves one request: neither a copy nor another text can use it', async () => {
+  const text = { platform: 'x', account: 'kurgu_x', files: [] }, s = setup({ request: text }), running = s.run();
+  await s.pilot.wait(s.never);
+  const folder = join(s.root, 'pilot724'), other = openPilot({ root: s.root, approverUid: uid, pollMs: 10, askMs: 80 }, { ...s.job, text: 'Başka metin' }, null, mkdtempSync(join(tmpdir(), 'h724-pilot-')));
+  await assert.rejects(other.wait(s.never), /APPROVAL_NOT_GIVEN/);
+  assert.equal(other.halted(), 'APPROVAL_EXPIRED');
+  const copied = { ...JSON.parse(readFileSync(join(folder, s.pilot.requestId + '.json'), 'utf8')), requestId: other.requestId };
+  writeFileSync(join(folder, other.requestId + '.json'), JSON.stringify(copied), { mode: 0o644 });
+  await assert.rejects(other.wait(s.never), /APPROVAL_SCOPE/);
+  await s.pilot.end(); await running;
+});
+
+test('when the owner’s process dies the permission ends within seconds, not after ten minutes', async () => {
+  const s = setup({ request: { platform: 'x', account: 'kurgu_x', files: [] }, staleMs: 300 });
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import { approve } from ${JSON.stringify(new URL('./pilot-owner.mjs', import.meta.url).href)};
+    await approve({ root: ${JSON.stringify(s.root)}, uid: ${uid}, userUid: ${uid}, path: ${JSON.stringify(s.pilot.path)}, beatMs: 50, say() {}, confirm: async () => true });`], { stdio: 'inherit' });
+  await s.pilot.wait(s.never);
+  await pause(500);
+  assert.equal(s.pilot.halted(), null, 'it holds while the owner is there');
+  child.kill('SIGKILL');
+  await pause(500);
+  assert.equal(s.pilot.halted(), 'APPROVAL_OWNER_GONE');
+  assert.deepEqual([s.text(), restore({ root: s.root, uid })], [POLICY, { reason: 'RESTORED_BY_OWNER', policy: 'UNCHANGED' }]);
 });
 
 test('text alone changes no rule at all', async () => {
@@ -111,7 +148,7 @@ test('an answer that others could have written is no answer', async () => {
 test('a killed owner process is taken back by restore, and blocks another pilot until then', async () => {
   const s = setup();
   const code = `import { approve } from ${JSON.stringify(new URL('./pilot-owner.mjs', import.meta.url).href)};
-    await approve({ root: ${JSON.stringify(s.root)}, uid: ${uid}, userUid: ${uid}, path: ${JSON.stringify(s.pilot.path)}, settleMs: 5, say() {}, confirm: async () => { setTimeout(() => process.kill(process.pid, 'SIGKILL'), 150); return true; } });`;
+    await approve({ root: ${JSON.stringify(s.root)}, uid: ${uid}, userUid: ${uid}, path: ${JSON.stringify(s.pilot.path)}, settleMs: 5, media: true, say() {}, confirm: async () => { setTimeout(() => process.kill(process.pid, 'SIGKILL'), 150); return true; } });`;
   assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', code]).signal, 'SIGKILL');
   assert.equal(s.read('policy.json').localUploads.length, 1, 'the rule is left behind');
   await assert.rejects(s.run(), /PILOT_ACTIVE/);

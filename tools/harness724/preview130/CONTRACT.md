@@ -215,8 +215,8 @@ private copy. jsdom stands in for Chrome, playback is simulated and the test use
 ## Version 2: the last screen before publishing
 
 Shows one filled-in post on the last screen of Instagram, Facebook, LinkedIn, X, YouTube or TikTok and closes it again. **Offline only so far:** outside
-`mock` the bridge refuses every such job with `FINAL_NOT_PERMITTED` before a session is started, unless it runs with `--pilot`. Then each job needs the owner's own
-approval, see [../pilot/README.md](../pilot/README.md). Version 1 is unchanged.
+`mock` the bridge refuses every such job with `FINAL_NOT_PERMITTED` before a session is started, unless it runs with `--pilot`. Then text alone is possible, each job
+needs the owner's own approval, and a file is refused with `MEDIA_PILOT_CLOSED`, see [../pilot/README.md](../pilot/README.md). Version 1 is unchanged.
 
 `request.json` has `version: 2`, one of the six platforms, at most one file and four more required fields: `text`, `title` (YouTube, else `""`), `label` (the
 channel's name in Postiz) and `kids` (YouTube's declaration, else `null`). `status.json` gets `final`: `text` (`NO`, `YES`, `UNCERTAIN`), `screen` (`NOT_SEEN`,

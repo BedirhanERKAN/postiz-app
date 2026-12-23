@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stop } from '../preview130/flow.mjs';
-import { ASK_MS, checkScope, MINUTES, ORIGINS, scopeDigest, secureFolder } from './pilot-owner.mjs';
+import { ASK_MS, BEAT_MS, checkScope, MINUTES, ORIGINS, scopeDigest, secureFolder } from './pilot-owner.mjs';
 
 export const SESSION = fileURLToPath(new URL('./pilot-session.mjs', import.meta.url));
 const exists = path => { try { lstatSync(path); return true; } catch { return false; } };
@@ -24,7 +24,10 @@ function answer(root, name, uid) {
   } catch (error) { return error.code === 'ENOENT' ? null : { unsafe: true }; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS }, request, bytes, folder) {
+// Missing for this long, the owner's process counts as gone.
+const STALE_MS = 5 * BEAT_MS;
+
+export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS, staleMs = STALE_MS }, request, bytes, folder) {
   const own = join(folder, 'pilot'), [file] = request.files;
   mkdirSync(own, { mode: 0o700 });
   // The site sees a neutral name, and no staged file of the owner can have the same one.
@@ -35,6 +38,8 @@ export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS 
   const path = join(own, 'request.json'), digest = scopeDigest(scope);
   writeFileSync(path, JSON.stringify({ scope, data: file ? bytes.toString('base64') : null }), { mode: 0o600, flag: 'wx' });
   let until = 0, asked = false, left = 0, since = 0;
+  // An unreadable, foreign or old sign is no sign.
+  const alive = () => { const beat = answer(root, scope.requestId + '.alive.json', approverUid); return beat?.requestId === scope.requestId && Math.abs(Date.now() - beat.at) <= staleMs; };
   const ended = () => answer(root, scope.requestId + '.ended.json', approverUid);
   return {
     folder: own, path, code: digest.slice(0, 8), askMs, requestId: scope.requestId,
@@ -54,7 +59,7 @@ export function openPilot({ root, approverUid = 0, pollMs = 250, askMs = ASK_MS 
       }
     },
     // Asked before every single call.
-    halted: () => !until || Date.now() >= until || performance.now() - since >= left ? 'APPROVAL_EXPIRED' : ended() ? 'APPROVAL_REVOKED' : null,
+    halted: () => !until || Date.now() >= until || performance.now() - since >= left ? 'APPROVAL_EXPIRED' : ended() ? 'APPROVAL_REVOKED' : alive() ? null : 'APPROVAL_OWNER_GONE',
     used: () => mark(own, 'used'),
     end: () => endPilot({ root, approverUid }, own, scope.requestId, asked),
   };

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runJob } from '../preview130/bridge.mjs';
 import { fakeSite } from '../preview130/fake-sites.mjs';
-import { approve } from './pilot-owner.mjs';
+import { approve, checkScope, MINUTES, ORIGINS, restore } from './pilot-owner.mjs';
 
 const source = process.env.POSTIZ_HARNESS724_SCHEMA_ROOT;
 const version = source && existsSync(join(source, 'package.json')) && JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
@@ -83,11 +83,11 @@ async function setup(t, platform, { scenario = 'ok', more, owner = {}, hook } = 
   const client = join(dir, 'client.json');
   writeFileSync(client, JSON.stringify({ version: 1, url: gateway.url, token: set.token, clientId: 'local' }), { mode: 0o600 });
   const env = { BROWSER_ASSISTANTS_CLIENT: client, BROWSER_ASSISTANTS_UPLOAD_SOCKET: set.socket }, stop = new AbortController();
-  const s = { dir, set, site, seen, stop, directory, job, policy: () => readFileSync(set.policyPath, 'utf8'), count: method => seen.filter(call => call.method === method).length };
+  const s = { dir, set, site, url: gateway.url, request, seen, stop, directory, job, policy: () => readFileSync(set.policyPath, 'utf8'), count: method => seen.filter(call => call.method === method).length };
   const options = { directory, app, node: process.execPath, env, guard: false, lease: [process.execPath, join(app, 'scripts/cli.mjs'), 'upload-lease', 'status'], time: { settle: 10, polls: 12, approval: 10, tab: 50, tabPoll: 10, look: 60 },
-    pilot: { root: dir, approverUid: uid, pollMs: 20, askMs: 4000 }, onApproval(pilot) {
+    pilot: { root: dir, approverUid: uid, pollMs: 20, askMs: 4000, media: true }, onApproval(pilot) {
       s.pilot = pilot;
-      if (owner) s.owner = approve({ root: dir, uid, userUid: uid, path: pilot.path, settleMs: 300, signal: stop.signal, say() {}, confirm: async code => code === pilot.code, ...owner }).catch(error => ({ error: error.message }));
+      if (owner) s.owner = approve({ root: dir, uid, userUid: uid, path: pilot.path, settleMs: 300, media: true, signal: stop.signal, say() {}, confirm: async code => code === pilot.code, ...owner }).catch(error => ({ error: error.message }));
     } };
   return Object.assign(s, { options, run: more => runJob({ ...options, ...more }, job), clean() {
     assert.equal(s.policy(), set.policy, 'the owner’s rules are the old ones');
@@ -158,7 +158,7 @@ test('a killed bridge leaves no tab, no rule and no success', { skip, timeout: 6
   const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...s.options.env } });
   let text = ''; child.stdout.on('data', chunk => { text += chunk; });
   const [, path] = await support.until(() => /PILOT (\S+) \S+\n/.exec(text), 10_000);
-  const owner = approve({ root: s.dir, uid, userUid: uid, path, settleMs: 300, say() {}, confirm: async () => true });
+  const owner = approve({ root: s.dir, uid, userUid: uid, path, settleMs: 300, media: true, say() {}, confirm: async () => true });
   const status = () => JSON.parse(readFileSync(join(s.directory, s.job, 'status.json'), 'utf8'));
   await support.until(() => status().state === 'SHOWING', 20_000);
   child.kill('SIGKILL');
@@ -166,4 +166,76 @@ test('a killed bridge leaves no tab, no rule and no success', { skip, timeout: 6
   assert.deepEqual([status().outcome, status().reason, status().cleanup, (await owner).policy], ['REVIEW', 'BRIDGE_STOPPED', { tabs: 'CLOSED', lease: 'ENDED' }, 'RESTORED']);
   s.clean();
   assert.ok(readdirSync(join(s.dir, 'pilot724')).every(name => name !== 'active.json'));
+});
+
+// ---- What 1.3.0 can and cannot promise ----
+const killed = (s, path, more) => { // The owner's half in a process of its own, so that it can die.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import { approve } from ${JSON.stringify(new URL('./pilot-owner.mjs', import.meta.url).href)};
+    await approve({ root: ${JSON.stringify(s.dir)}, uid: ${uid}, userUid: ${uid}, path: ${JSON.stringify(path)}, ...${JSON.stringify(more)}, say() {}, confirm: async () => true });`], { stdio: 'inherit' });
+  return child;
+};
+
+test('a post with a file is refused on every platform before anything is asked, opened or changed', { skip, timeout: 60_000 }, async t => {
+  await Promise.all(Object.keys(posts).map(async platform => {
+    const s = await setup(t, platform), status = await s.run({ pilot: { root: s.dir, approverUid: uid } });
+    assert.deepEqual([status.outcome, status.reason, status.cleanup, status.files[0].attached, s.pilot, s.seen.length, existsSync(join(s.dir, 'pilot724'))], ['REFUSED', 'MEDIA_PILOT_CLOSED', { tabs: 'NONE', lease: 'NOT_REQUESTED' }, 'NO', undefined, 0, false]);
+    s.clean();
+  }));
+});
+
+test('why: a rule of 1.3.0 serves another local session, also after its time and the death of the owner’s process', { skip, timeout: 60_000 }, async t => {
+  const s = await setup(t, 'youtube', { owner: null }), [file] = s.request.files, folder = mkdtempSync(join(tmpdir(), 'h724-pilot-')), path = join(folder, 'request.json'), name = 'p724-0a1b2c3d.mp4';
+  const scope = checkScope({ version: 1, requestId: randomUUID(), job: s.job, createdAt: Date.now(), minutes: MINUTES, platform: 'youtube', origin: ORIGINS.youtube, profile: 'Test', account: s.request.account, label: 'Kurgu', kids: false, text: '', title: 'Deneme', file: { name, type: file.type, size: file.size, sha256: file.sha256 } });
+  writeFileSync(path, JSON.stringify({ scope, data: mp4.toString('base64') }), { mode: 0o600 });
+  const owner = killed(s, path, { settleMs: 50, windowMs: 400, media: true });
+  await support.until(() => existsSync(join(s.dir, 'pilot724', scope.requestId + '.json')));
+  owner.kill('SIGKILL');
+  await support.pause(900); // Its time is long over.
+  const upload = async session => {
+    const { tabId } = await session.call('new_tab', { profile: 'Test', url: `${ORIGINS.youtube}/channel/${s.request.account}/videos/upload?d=ud` }), seen = await session.call('snapshot', { profile: 'Test', tabId });
+    return session.call('upload_file', { profile: 'Test', tabId, snapshotId: seen.snapshotId, ref: seen.elements.find(item => item.uploadTarget).ref, files: [name], operationId: randomUUID() });
+  };
+  const other = await support.session(s.dir, s.set, s.url, { args: ['baska'] }); t.after(() => other.close());
+  assert.equal((await upload(other)).assigned, true, 'the gap that keeps media closed. If this ever fails, the gateway has learned to bind a rule');
+  assert.equal(restore({ root: s.dir, uid }).policy, 'RESTORED');
+  assert.match((await upload(other)).error, /^UPLOAD_/, 'only taking the rule back ends it');
+  assert.equal(s.policy(), s.set.policy);
+});
+
+test('text pilot: another local session gets neither the tab nor an upload, and the job goes on', { skip, timeout: 60_000 }, async t => {
+  for (const platform of ['x', 'linkedin']) {
+    let other; const answers = [];
+    const s = await setup(t, platform, { more: { files: [] }, hook: async (method, params, now) => {
+      if (method !== 'verify' || other) return;
+      other = await support.session(now.dir, now.set, now.url, { args: ['baska'] });
+      const at = { profile: 'Test', tabId: params.tabId };
+      answers.push((await other.tools()).includes('browser_upload_file'), ...await Promise.all([other.call('snapshot', at), other.call('close_tab', at), other.call('get_state', at)]).then(all => all.map(reply => Boolean(reply.error))));
+    } });
+    t.after(() => other?.close());
+    const status = await s.run();
+    assert.deepEqual([status.outcome, status.reason, answers, s.count('upload_file')], ['PREVIEWED', null, [false, true, true, true], 0], JSON.stringify(status));
+    s.clean();
+  }
+});
+
+test('text pilot: an adapter that wants to upload is stopped, even beside a rule of the owner for something else', { skip, timeout: 60_000 }, async t => {
+  const s = await setup(t, 'x', { more: { files: [] } });
+  const greedy = new Map([['x', { origins: ['https://x.com'], owns: () => true, input: value => value, async prepare(driver) {
+    assert.equal(driver.tools.includes('upload_file'), false);
+    const { tabId } = await driver.call('new_tab', { url: 'https://x.com/home' }), seen = await driver.call('snapshot', { profile: 'Test', tabId });
+    await driver.call('upload_file', { profile: 'Test', tabId, snapshotId: seen.snapshotId, ref: seen.elements.find(item => item.uploadTarget).ref, files: ['sahibin.png'], operationId: randomUUID() });
+  } }]]);
+  const status = await s.run({ adapters: greedy });
+  assert.deepEqual([status.outcome, status.reason, s.count('upload_file'), status.cleanup], ['REFUSED', 'UPLOAD_TARGET_REJECTED', 0, { tabs: 'CLOSED', lease: 'ENDED' }]);
+  s.clean();
+});
+
+test('text pilot: the death of the owner’s process stops the job, and only restore allows the next one', { skip, timeout: 60_000 }, async t => {
+  let owner;
+  const s = await setup(t, 'linkedin', { owner: null, more: { files: [] }, hook: async method => { if (method === 'fill') { owner.kill('SIGKILL'); await support.pause(700); } } });
+  const status = await s.run({ pilot: { ...s.options.pilot, media: undefined, staleMs: 400 }, onApproval(pilot) { s.pilot = pilot; owner = killed(s, pilot.path, { beatMs: 50 }); } });
+  assert.deepEqual([status.outcome, status.reason, status.cleanup, s.count('fill')], ['REVIEW', 'APPROVAL_OWNER_GONE', { tabs: 'CLOSED', lease: 'UNVERIFIED' }, 1], JSON.stringify(status));
+  await assert.rejects(approve({ root: s.dir, uid, userUid: uid, path: s.pilot.path, say() {}, confirm: async () => true }), /PILOT_ACTIVE/);
+  assert.deepEqual(restore({ root: s.dir, uid }), { reason: 'RESTORED_BY_OWNER', policy: 'UNCHANGED' });
+  s.clean();
 });

@@ -3,6 +3,9 @@
 Brings one synthetic test post on Instagram, Facebook, LinkedIn, X, YouTube or TikTok to the last screen before publishing in the owner's own Chrome, shows it and closes
 the tab. It never publishes, schedules or confirms. Works with an **unchanged** Browser Assistants 1.3.0.
 
+**Open today: text alone, on X and LinkedIn. Closed: every post with a file (`MEDIA_PILOT_CLOSED`)**, and with it Instagram, Facebook, YouTube and TikTok, which take none
+without one. The bridge and the owner's command both refuse it, and neither has a switch for it. See [Why media is closed](#why-media-is-closed).
+
 **State: tested on the server only.** Real there: the 1.3.0 stdio client, gateway, owner rules and upload route, the bridge, the lock, the teams' adapters and the owner's
 half. Chrome is a double with fictional sites. No real site, account or Mac has been used with it.
 
@@ -13,16 +16,17 @@ The ten-minute lease of 1.3.0 can neither type nor press Next and covers Instagr
 
 1. The bridge (ordinary user) writes a request and shows a `sudo … pilot-owner.mjs approve …` command and a code. Nothing is opened yet.
 2. The owner runs it in another Terminal window. It shows platform, site, profile, account, file and digest, title, text and time. Only typing the same code goes on.
-3. It copies the file to `uploads/`, adds one rule for exactly this profile, site and digest, sets the profile's `traffic` to `off` and writes the approval as root.
+3. *(Media, closed)* It copies the file to `uploads/`, adds one rule for exactly this profile, site and digest, sets the profile's `traffic` to `off` and writes the approval as root.
 4. The bridge compares the approval with its own request, then starts an ordinary local session and the adapter behind the lock.
-5. Right after the one upload the rule is closed. When the tab is closed, after 10 minutes, or on Ctrl+C in the owner's window, the old `policy.json` comes back byte for byte.
+5. While it runs, the owner's process renews a sign every second. The bridge checks approval, time and sign before every call and stops at the next step if the sign is older
+   than 5 seconds (`APPROVAL_OWNER_GONE`). *(Media, closed)* Right after the one upload the rule is closed. When the tab is closed, after 10 minutes, or on Ctrl+C in the owner's window, the old `policy.json` comes back byte for byte.
 
-Text alone (X, LinkedIn) needs the same approval and changes no rule.
+Text alone needs the same approval, bound to the same target, and changes no rule. Its session is never offered the upload tool.
 
 | Locked | Where |
 | --- | --- |
-| Site, profile, file digest | Browser Assistants itself, by the owner's rule, at every upload |
-| Time, single use | The owner's process takes the rule back. The bridge checks the approval before every call, with two clocks |
+| Site, profile, file digest *(media, closed)* | Browser Assistants itself, by the owner's rule, at every upload |
+| Time, single use | The bridge checks the approval before every call, with two clocks. An approval names one request, so no other session or job can use it |
 | Account, text, title, publish names | The lock in `../preview130/final.mjs`, bound to the approval by a digest over every field |
 
 Without `--pilot`, without the approval, or with a different byte in it, the job ends before a page is opened.
@@ -46,7 +50,7 @@ Needs macOS, an installed Browser Assistants 1.3.0 with its extension reloaded, 
 4. **Start** `node tools/harness724/preview130/bridge.mjs watch --dir <private folder> --session-script <reviewed preview-session.mjs> --pilot`, and the cloud link as before.
 5. **One job at a time**, synthetic file and text only, the owner watching. Start with text on X. Stop at the first unexpected result.
 
-The Mac's rules change only while a job with a file runs. Browser Assistants, its service, extension and keys stay as they are.
+With media closed no rule of the Mac is ever changed. Browser Assistants, its service, extension and keys stay as they are.
 
 ## Taking it back
 
@@ -56,10 +60,35 @@ The Mac's rules change only while a job with a file runs. Browser Assistants, it
 - **Altogether:** stop the bridge, start it without `--pilot`, compare `policy.json` with the backup. The folder `pilot724` keeps request numbers, digests, a copy of the
   earlier rules and used test files, but no text. The owner can archive it.
 
+## Why media is closed
+
+A `localUploads` entry of 1.3.0 holds a profile, a site and file digests, and its schema refuses anything else. So it cannot be narrowed enough, and `gateway.test.mjs` shows it on the
+real 1.3.0 gateway: after the owner's process was killed and the pilot's time was over, **another** local session still uploaded the file. Only taking the rule back ended it.
+
+| Needed | `localUploads` rule | Upload lease (`server/lease.mjs`) |
+| --- | --- | --- |
+| Only the approved session | No. Every interactive `local` session. The session name is chosen by the client and is no proof | Yes, a random secret held by one open connection |
+| Ends by itself, also after a crash | No. It stays in the file, also over a restart | Yes: time, lost connection, restart |
+| Each file once | No | Yes |
+| Sites beside Instagram, typing, Next | Yes | No, by design |
+
+Our side cannot close this gap: whatever it checks, another session does not ask it.
+
+**The smallest official ability that would do**, as a change of Browser Assistants by its own project and with its own release: a second purpose of the existing lease, for example
+`final-screen-v1`, announced as a capability by gateway and extension.
+
+1. The approved scope also has `purpose` and the SHA-256 of the text and title. Approval by root, secret, 10 minutes, one use for each file and every way it ends stay as they are.
+2. The site list has the five other origins, each with its own proof of the signed-in account, like `profileUrl` for Instagram.
+3. For this purpose alone, the session may also `fill` a value with the approved digest, press names from a fixed Next list and open addresses of the approved site. Publishing,
+   scheduling and saving stay refused by the gateway **and** by the page script. Sessions without this purpose stay preview only.
+
+Then the pilot asks for that lease, changes no `policy.json`, and media can open once the bridge sees the capability. Points 1 and 2 alone would close the gap for the upload. Point 3 is
+needed because a session that asked for a lease may otherwise neither type nor go on.
+
 ## Limits
 
 - 1.3.0 knows no limit per job for typing and pressing: any local program of the same Mac user with the interactive key can already do both. Account, text and publish names are
-  held by our lock alone, not by the gateway. While the rule is open, another local session could upload the same test file to the same site.
+  held by our lock alone, not by the gateway. This is so with and without a pilot, which gives such a program nothing new.
 - The lock knows Turkish and English names. A publish button with an unknown name is not recognised as one, but no adapter presses a name it does not know.
 - Sites can read a file as soon as it is attached. Facebook, YouTube and TikTok may keep an automatic draft, which nobody deletes here.
 - The teams' own `driver.mjs` and `pilot.mjs` are for their tests. The one live entrance is `bridge.mjs --pilot`.

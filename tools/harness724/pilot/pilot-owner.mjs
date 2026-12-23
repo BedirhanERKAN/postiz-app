@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 export const ROOT = '/Library/Application Support/BrowserAssistants';
 export const ORIGINS = { instagram: 'https://www.instagram.com', facebook: 'https://business.facebook.com', linkedin: 'https://www.linkedin.com', x: 'https://x.com', youtube: 'https://studio.youtube.com', tiktok: 'https://www.tiktok.com' };
-export const MINUTES = 10, ASK_MS = 3 * 60_000;
+export const MINUTES = 10, ASK_MS = 3 * 60_000, BEAT_MS = 1000;
 const MAX_FILE = 5 * 1024 * 1024, KEYS = 'account,createdAt,file,job,kids,label,minutes,origin,platform,profile,requestId,text,title,version';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Control, direction and invisible characters could show the owner something else than what is approved.
@@ -114,11 +114,14 @@ export function restore({ root, uid }) {
 }
 
 // Holds the permission as long as this process runs, and at most ten minutes. `confirm(code)` is the owner's answer.
-export async function approve({ root, uid, userUid, path, confirm, say, signal, settleMs = 3000, windowMs = MINUTES * 60_000 }) {
+// `media` has no switch on the command line: a rule of 1.3.0 is open to every local session and outlives a killed process,
+// so a post with a file is refused here until the gateway itself can bind an upload. Only the tests set it. See README.md.
+export async function approve({ root, uid, userUid, path, confirm, say, signal, settleMs = 3000, windowMs = MINUTES * 60_000, beatMs = BEAT_MS, media = false }) {
   secureFolder(root, uid);
   const { policy, uploads, pilot, journal: active } = paths(root);
   if (exists(active)) fail('PILOT_ACTIVE');
   const { scope, bytes } = readPilotRequest(path, userUid), folder = dirname(path), digest = scopeDigest(scope);
+  if (scope.file && media !== true) fail('MEDIA_PILOT_CLOSED');
   const marked = name => exists(join(folder, name));
   const open = () => { const age = Date.now() - scope.createdAt; if (!(age > -60_000 && age <= ASK_MS)) fail('REQUEST_EXPIRED'); if (marked('done')) fail('REQUEST_CLOSED'); if (exists(join(pilot, scope.requestId + '.json')) || exists(join(pilot, scope.requestId + '.ended.json'))) fail('REQUEST_USED'); };
   open();
@@ -158,6 +161,10 @@ ${scope.text.split('\n').map(item => '    | ' + item).join('\n')}
       await new Promise(done => setTimeout(done, settleMs)); // The service rereads its rules every 1.5 s.
     }
     const start = performance.now(), from = Date.now(), end = from + windowMs;
+    // The bridge stops as soon as this no longer moves, so a killed owner process ends the job and not only the ten minutes.
+    const beat = () => put(join(pilot, scope.requestId + '.alive.json'), JSON.stringify({ version: 1, requestId: scope.requestId, at: Date.now() }), 0o644);
+    let beaten = Date.now();
+    beat();
     writeFileSync(join(pilot, scope.requestId + '.json'), JSON.stringify({ version: 1, requestId: scope.requestId, scopeSha256: digest, approvedAt: from, expiresAt: end }), { mode: 0o644, flag: 'wx' });
     say('Pilot açık. Erken bitirmek için Ctrl+C.');
     for (let used = !rules; ;) {
@@ -165,6 +172,7 @@ ${scope.text.split('\n').map(item => '    | ' + item).join('\n')}
       if (Date.now() >= end || Date.now() < from - 2000 || performance.now() - start >= windowMs) { reason = 'EXPIRED'; break; }
       if (signal?.aborted) { reason = 'REVOKED'; break; }
       if (marked('done')) { reason = 'DONE'; break; }
+      if (Date.now() - beaten >= beatMs) { beaten = Date.now(); beat(); }
       if (!used && marked('used')) { used = true; if (readRules(root, uid).text === granted) put(policy, spent, rules.mode); say('Dosya kullanıldı, yükleme kuralı kapatıldı.'); }
       await new Promise(done => setTimeout(done, 100));
     }
