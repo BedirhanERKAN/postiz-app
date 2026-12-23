@@ -257,7 +257,8 @@ test('without channels nothing can be chosen, and offline mode has no channel pr
 
 test('a refused or interrupted transfer starts no preview; a server without staging gets the digests alone', async () => {
   const media = 'POST /harness724/preview130/media';
-  for (const [reply, message] of [[() => json(400, { message: 'MEDIA_INVALID' }), 'Choose one PNG image, one MP4 video, or one of each'], [() => json(500, 'x'), 'a.png was not accepted'], [() => { throw new TypeError('x'); }, 'was interrupted']]) {
+  for (const [reply, message] of [[() => json(400, { message: 'MEDIA_INVALID' }), 'Choose one PNG image, one MP4 video, or one of each'], [() => json(500, 'x'), 'a.png was not accepted'], [() => { throw new TypeError('x'); }, 'was interrupted'],
+    [() => json(400, { message: 'MEDIA_LIMIT' }), 'Too many handed-over files']]) {
     routes[media] = reply;
     await ready(file('a.png', png()), file('b.mp4', mp4()));
     await start();
@@ -265,12 +266,12 @@ test('a refused or interrupted transfer starts no preview; a server without stag
     assert.deepEqual([sent('POST /harness724/preview130').length, tick().checked], [0, false]);
     await act(async () => root.unmount());
   }
-  assert.equal(sent(media).length, 3);
+  assert.equal(sent(media).length, 4);
   routes[media] = () => json(404, { message: 'Not Found' });
   routes['POST /harness724/preview130'] = () => json(400, { message: 'FILE_NOT_STAGED' });
   await ready(file('a.png', png()), file('b.mp4', mp4()));
   await start();
-  assert.deepEqual([sent(media).length, sent('POST /harness724/preview130').length], [4, 1]);
+  assert.deepEqual([sent(media).length, sent('POST /harness724/preview130').length], [5, 1]);
   assert.ok(shown('A chosen file is not in the Harness uploads folder'));
 });
 
@@ -279,7 +280,7 @@ test('an unclear answer is never repeated and never called a success', async () 
   const lost = 'A preview may have started';
   for (const [reply, message] of [[() => { throw new TypeError('x'); }, lost], [() => json(502, 'x'), lost], [() => json(201, 'x'), lost], [() => json(201, { id: '../x', status: 'RUNNING' }), lost],
     [() => json(201, { id: 'run-1', status: 'DONE' }), lost], [() => json(201, { id: 'run-1', status: 'toString' }), lost], [() => json(404, {}), 'not available on this server'],
-    [() => json(409, { message: 'PREPARATION_OPEN' }), 'Another preview is still open'], [() => json(403, {}), 'The preview was not accepted']]) {
+    [() => json(409, { message: 'PREPARATION_OPEN' }), 'Another preview is still open'], [() => json(409, { message: 'BRIDGE_MODE' }), 'Start the matching one'], [() => json(403, {}), 'The preview was not accepted']]) {
     requests = [];
     routes[path] = reply;
     await ready(file('a.png', png()));
