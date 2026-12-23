@@ -89,7 +89,7 @@ async function start() {
   const key = randomBytes(32).toString('hex');
   const session = randomBytes(32).toString('hex');
   const same = (value, expected) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) && timingSafeEqual(Buffer.from(value), Buffer.from(expected));
-  let host;
+  let host, lite;
   class PanelModule {}
   Module({ controllers: [Harness724Controller], providers: [{ provide: PrismaService, useValue: database }] })(PanelModule);
   const app = await NestFactory.create(PanelModule, { logger: false });
@@ -105,6 +105,11 @@ async function start() {
     if (!same(cookie?.slice('h724panel='.length), session)) return res.status(401).type('text').send('Open the link printed by panel.sh.');
     if (req.method === 'GET' && req.path === '/') return res.type('html').send(html);
     if (req.method === 'GET' && req.path === '/panel.js') return res.type('js').send(script);
+    // The same component with Postiz's own styles, built when it is first opened.
+    if (req.method === 'GET' && req.path.startsWith('/lite/')) {
+      lite ??= import('./lite/lite.mjs').then(({ createPage }) => createPage({ at: '/lite/' }));
+      return lite.then(page => page(req, res) || res.status(404).end(), next);
+    }
     // The part of Postiz's own channel list that the preview reads.
     if (req.method === 'GET' && req.path === '/integrations/list') return res.json({ integrations: channels.map(item => ({ id: item.id, name: item.name,
       identifier: item.providerIdentifier, internalId: item.internalId, display: item.profile, picture: '/no-picture.jpg', type: item.type,

@@ -48,7 +48,8 @@ async function readOwn(path, limit) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || info.size > limit) throw bad('FILE_UNSAFE');
+    // No link at all is a status.json that was replaced just after it was opened. It is still complete.
+    if (!info.isFile() || info.nlink > 1 || info.uid !== process.getuid() || info.size > limit) throw bad('FILE_UNSAFE');
     return await file.readFile();
   } finally { await file.close(); }
 }

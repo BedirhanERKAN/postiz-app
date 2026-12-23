@@ -14,10 +14,10 @@ const root = resolve(here, '../../..');
 const component = 'apps/frontend/src/components/harness724/inventory.component.tsx';
 const need = createRequire(import.meta.url);
 
-// The merged panel beside this checkout, or this checkout itself. It is only read.
+// This checkout, or the one that H724_PANEL_SOURCE names. It is only read.
 export function panelSource() {
-  const source = [process.env.H724_PANEL_SOURCE, join(root, '../integration'), root].find(item => item && existsSync(join(item, component)));
-  if (!source || (process.env.H724_PANEL_SOURCE && source !== process.env.H724_PANEL_SOURCE)) throw new Error('The panel component was not found');
+  const source = process.env.H724_PANEL_SOURCE || root;
+  if (!existsSync(join(source, component))) throw new Error('The panel component was not found');
   return resolve(source);
 }
 

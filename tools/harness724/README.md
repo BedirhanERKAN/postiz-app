@@ -580,6 +580,8 @@ service must be running and the Chrome profile connected. `browser-assistants st
 | `POSTIZ_HARNESS724_TEST_COMPOSER_PORT` | `4725`, must match the origin in the Harness policy |
 | `POSTIZ_HARNESS724_PANEL_HOME` | `~/.postiz-harness724`, with separate files for each mode |
 
+The page at `/lite/` of the same address has Postiz's styles, also without Next. See [lite/README.md](lite/README.md).
+
 This panel has its own sign-in and plain styling. It does not test the Postiz
 login. For that, use [Local setup](#local-setup) in a full development instance.
 

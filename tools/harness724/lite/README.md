@@ -1,9 +1,8 @@
 # Harness 724 panel without Next
 
 Bundles the genuine `inventory.component.tsx` once with esbuild and Tailwind, in
-memory. No Next, no `tsc`, no watcher. The component is read from
-`H724_PANEL_SOURCE`, else from `../integration` beside this checkout, else from
-this checkout. Only `useFetch` is replaced (`fetch.js`): same origin, only the
+memory. No Next, no `tsc`, no watcher. The component is read from this checkout,
+or from the one that `H724_PANEL_SOURCE` names. Only `useFetch` is replaced (`fetch.js`): same origin, only the
 panel's own routes, no cookie reading, no auth header, no logging.
 
 ## Demo
@@ -28,10 +27,10 @@ const page = await createPage({ at: '/lite/' });
 app.use((req, res, next) => page(req, res) || next());
 ```
 
-Put it after the host's own Host, Origin and session checks. The smallest such
-host is `panel.cjs`, which needs no PostgreSQL. This connection is not wired or
-tested here. The full Postiz backend also needs a signed-in session, and this
-page has no login form.
+Put it after the host's own Host, Origin and session checks. `panel.cjs` does so
+at `/lite/` and needs no PostgreSQL: open the private link of `panel.sh`, then
+`/lite/` on the same address. The full Postiz backend also needs a signed-in
+session, and this page has no login form.
 
 ## Test
 

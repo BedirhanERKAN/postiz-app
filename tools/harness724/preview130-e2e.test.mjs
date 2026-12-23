@@ -131,6 +131,9 @@ function world(name, cases) {
       assert.equal(read.status, 201, JSON.stringify(read.value));
       target = JSON.stringify(read.value).match(/handle:kurgu\.kahve/)?.[0];
       assert.equal(target, 'handle:kurgu.kahve');
+      // The page without Next comes from the same server.
+      assert.match((await panel('GET', '/lite/')).value, /<div id="root">/);
+      assert.match((await panel('GET', '/lite/panel.js')).value, /Preview a post for a Postiz channel/);
       const answer = await ask([png]);
       assert.equal(answer.status, 409);
       assert.equal(answer.value.message, 'BRIDGE_NOT_RUNNING');
