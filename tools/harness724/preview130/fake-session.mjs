@@ -24,12 +24,12 @@ if (mode === 'upload-lease') {
   const fake = fakeInstagram({ scenario, account, profile, store, log: note, die: () => process.kill(process.pid, 'SIGKILL') });
   createServer({ allowHalfOpen: true }, socket => {
     let text = ''; socket.on('error', () => {});
-    socket.on('data', chunk => {
+    socket.on('data', async chunk => {
       text += chunk; if (!text.endsWith('\n')) return;
       const { tool, args, end } = JSON.parse(text);
       let answer;
       if (end) { note({ tool: 'end' }); fake.revoke(); answer = { ended: { status: fake.status() } }; setTimeout(() => process.exit(0), 50); }
-      else { try { answer = fake.call(tool, args); } catch (error) { answer = { error: { code: error.code ?? 'FAKE_ERROR', message: String(error.message) } }; } }
+      else { try { answer = await fake.call(tool, args); } catch (error) { answer = { error: { code: error.code ?? 'FAKE_ERROR', message: String(error.message) } }; } }
       socket.end(line(answer));
     });
   }).listen(join(folder, 'control'), () => process.stdout.write('ready\n'));

@@ -17,8 +17,8 @@ const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(
 const mp4 = Buffer.concat([Buffer.from('00000018', 'hex'), Buffer.from('ftypisom'), Buffer.alloc(40, 2)]);
 const PNG = { name: 'photo-1.png', type: 'image/png', data: png }, MP4 = { name: 'clip-1.mp4', type: 'video/mp4', data: mp4, colors: ['#209f40', '#2040c0'] };
 const post = (files = [PNG, MP4]) => ({ profile: 'Test Profili', account: 'kurgu.kahve', files });
-const time = { settle: 4, polls: 6, approval: 10, tab: 120, tabPoll: 5, look: 20 };
-const until = async (check, ms = 15_000) => { for (const end = Date.now() + ms; ;) { const value = await check(); if (value) return value; if (Date.now() > end) throw new Error('timeout'); await new Promise(done => setTimeout(done, 5)); } };
+const time = { settle: 4, polls: 6, approval: 10, tab: 30_000, tabPoll: 5, look: 20 };
+const until = async (check, ms = 60_000) => { for (const end = Date.now() + ms; ;) { const value = await check(); if (value) return value; if (Date.now() > end) throw new Error('timeout'); await new Promise(done => setTimeout(done, 5)); } };
 const place = () => { const directory = mkdtempSync(join(tmpdir(), 'h724-ipc-')); return { directory, log: join(directory, 'calls.log') }; };
 const calls = log => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 const options = ({ directory, log }, scenario, more = {}) => ({ directory, mock: true, script: FAKE, app: '-', node: process.execPath, guard: false, time,
@@ -48,7 +48,7 @@ const expected = {
 test('every situation: outcome, cleanup and one upload for each file at most', { concurrency: 6 }, async t => {
   assert.deepEqual(Object.keys(expected).sort(), Object.keys(SCENARIOS).sort());
   await Promise.all(Object.entries(expected).map(([scenario, [outcome, reason, tabs, lease, uploads]]) => t.test(scenario, async () => {
-    const { status, calls: list } = await run(scenario);
+    const { status, calls: list } = await run(scenario, undefined, scenario === 'never-visible' ? { time: { ...time, tab: 100 } } : {});
     assert.deepEqual([status.state, status.outcome, status.reason, status.cleanup, count(list, 'upload_file')], ['DONE', outcome, reason, { tabs, lease }, uploads], JSON.stringify(status));
     const names = list.filter(call => call.tool === 'upload_file').map(call => call.files[0]);
     assert.equal(new Set(names).size, names.length, 'no file is given twice');
@@ -76,14 +76,14 @@ test('playback without known colours is only "moving", and the tab is asked for'
   const { status } = await run('ok', [clip]);
   assert.deepEqual([status.outcome, status.files[0].playback, status.files[0].playbackReason], ['PREVIEWED', 'MOVING', 'colors_missing']);
   const at = place(), job = await createJob(at.directory, post([MP4])), seen = new Set();
-  const running = runJob(options(at, 'background-tab', { time: { ...time, tabPoll: 60, tab: 2000 } }), job);
+  const running = runJob(options(at, 'background-tab', { time: { ...time, tabPoll: 300 } }), job);
   await until(async () => { const now = await readStatus(at.directory, job); if (now) seen.add(now.state); return now?.state === 'DONE'; });
   assert.equal((await running).outcome, 'PREVIEWED');
   assert.ok(seen.has('AWAITING_TAB'), [...seen].join());
 });
 
 test('cancel by the panel or the owner: discarded, closed, permission over', async () => {
-  const slow = { ...time, look: 5000, approval: 40 };
+  const slow = { ...time, look: 5000, approval: 500 };
   const stopAt = async (state, act) => {
     const at = place(), job = await createJob(at.directory, post()), stop = new AbortController();
     const running = runJob(options(at, 'ok', { time: slow }), job, stop.signal);
@@ -137,6 +137,16 @@ test('a job runs once; one left behind by a dead bridge is closed and not repeat
   stop.abort(); await running;
   assert.deepEqual([status.outcome, status.reason, status.cleanup], ['REVIEW', 'BRIDGE_STOPPED', { tabs: 'UNVERIFIED', lease: 'ENDED' }]);
   assert.equal(count(calls(at.log), 'upload_file'), 1);
+});
+
+test('job folder taken away while a preview is open: the cleanup still runs', async () => {
+  const at = place(), job = await createJob(at.directory, post([PNG]));
+  const running = runJob(options(at, 'ok', { time: { ...time, look: 400 } }), job);
+  await until(async () => (await readStatus(at.directory, job))?.state === 'SHOWING');
+  renameSync(join(at.directory, job), join(at.directory, 'moved'));
+  const status = await running, list = calls(at.log);
+  assert.deepEqual([status.outcome, status.cleanup], ['REVIEW', { tabs: 'CLOSED', lease: 'ENDED' }]);
+  assert.equal(count(list, 'end'), 1); assert.equal(count(list, 'new_tab'), count(list, 'close_tab'));
 });
 
 test('request: only the exact contract, nothing that could steer the browser', () => {

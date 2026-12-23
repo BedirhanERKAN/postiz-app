@@ -71,7 +71,7 @@ export function fakeInstagram({ scenario = 'ok', account, profile, store, log = 
     health: () => ({ server: 'browser-assistants', version: RELEASE, profiles: is('profile-missing') ? ['Baska'] : [profile],
       browsers: [{ browserName: profile, versionMatchesServer: !is('old-extension'), capabilities: ['upload-lease-v1', 'preview-video-v1'] }],
       profilePolicies: { [profile]: { disabled: false, accessMode: is('read-only') ? 'salt-okuma' : 'etkileşim' } } }),
-    upload_lease({ action, ...args }) {
+    async upload_lease({ action, ...args }) {
       if (action === 'request') {
         if (is('lease-busy')) { store.write({ state: 'active', scope: { requestId: 'another-request', session: 'local-claude-1' } }); fail('LEASE_BUSY'); }
         restricted = true;
@@ -79,6 +79,7 @@ export function fakeInstagram({ scenario = 'ok', account, profile, store, log = 
         return { state: 'pending', scope: scope(), approvalMs: 180_000 };
       }
       if (action === 'wait') {
+        await new Promise(done => setTimeout(done, args.timeoutMs)); // The real call blocks as well.
         const now = store.read();
         if (now.state === 'pending' && ++waits >= 2) store.write(is('not-approved', 'other-scope') ? { state: 'none', reason: is('other-scope') ? 'approval_rejected' : 'not_approved' } : { ...now, state: 'active' });
         const { state, reason } = store.read();

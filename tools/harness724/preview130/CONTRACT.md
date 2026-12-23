@@ -117,7 +117,7 @@ A permission also ends by itself after 10 minutes.
 | Before a file is given (`REFUSED`) | |
 | --- | --- |
 | `REQUEST_INVALID`, `REQUEST_EXPIRED`, `FILE_INVALID` | Wrong request, too old, or the file differs from the request |
-| `HARNESS_UNAVAILABLE`, `HARNESS_VERSION` | No connection, or gateway, extension or session script is not 1.3.0 |
+| `HARNESS_UNAVAILABLE`, `HARNESS_VERSION` | No connection, or gateway or extension is not 1.3.0. The extension must be reloaded by hand after an update |
 | `PROFILE_NOT_LISTED`, `PROFILE_READ_ONLY` | The Chrome profile is not connected, or the site policy forbids it |
 | `LOGIN_REQUIRED`, `IDENTITY_UNKNOWN`, `IDENTITY_MISMATCH` | The signed-in account is missing, unclear or another one |
 | `APPROVAL_NOT_GIVEN`, `APPROVAL_SCOPE`, `LEASE_BUSY` | Not approved in 3 minutes or refused, scope differs, another permission is open |
@@ -135,13 +135,60 @@ A permission also ends by itself after 10 minutes.
 
 The status never contains page text, addresses, screenshots, tab or session ids, digests or paths.
 
-## Commands
+## Owner side
 
 ```sh
-node tools/harness724/preview130/bridge.mjs watch --dir "$POSTIZ_HARNESS724_PREVIEW130_DIR" --session-script <preview-session.mjs>
-node tools/harness724/preview130/bridge.mjs mock  --dir <folder> [--scenario <name>] [--pace <ms>]
+mkdir -p -m 700 "$POSTIZ_HARNESS724_PREVIEW130_DIR"
+node tools/harness724/preview130/bridge.mjs watch --dir "$POSTIZ_HARNESS724_PREVIEW130_DIR" \
+  --session-script <Browser Assistants 1.3.0 checkout>/scripts/preview-session.mjs
 ```
 
-`mock` runs the same bridge against a fictional Instagram in memory. It needs no Harness, Chrome,
-approval or network and sets `mock: true`. `bridge.mjs mock --list` prints the scenarios. `ipc.mjs`
-has a reference for the panel side: `createJob`, `readStatus`, `readBridge` and `cancelJob`.
+Needs Node 24.2 or later. `run <job>` handles one job instead. `--look` sets how long a preview stays
+open (0–120 s, default 20). The installed 1.3.0 app does **not** contain `preview-session.mjs`, so the
+reviewed copy has to be named. Only the released version is accepted (SHA-256 in `session.mjs`).
+
+1. The bridge reads the account from a fresh Instagram settings page, before it asks for anything.
+2. It asks Harness for the 10-minute permission for exactly this profile, account and these files, and
+   prints the `sudo browser-assistants upload-lease approve …` command. The owner runs it in another
+   Terminal window. The bridge never runs `sudo`.
+3. For each file it reads the account again, opens the composer in a new background tab, gives the file
+   once and looks for the crop step. For an MP4 it calls `browser_preview_video`. Harness itself presses
+   "Tamam" on the exact Reels notice, at most once, and checks the account link when it takes the file.
+4. It discards the composer, closes the tab, ends the permission and asks Harness again whether it is over.
+
+Step 4 runs after every outcome, a cancel, Ctrl+C and a closed Terminal window. If the bridge is killed,
+a small guard process does it. If both are gone, the closed connection ends the permission within
+Harness, at the latest after 10 minutes, and the next `watch` marks the job as `BRIDGE_STOPPED`.
+An open permission of another session is never ended.
+
+## Mock for the panel side
+
+```sh
+node tools/harness724/preview130/bridge.mjs mock --dir <private folder> [--scenario <name>] [--pace <ms>]
+node tools/harness724/preview130/bridge.mjs mock --list
+```
+
+The same bridge with a fictional Instagram in memory. It needs no Harness, Chrome, approval or network,
+approves by itself and sets `mock: true`. `ipc.mjs` has a reference for the panel side: `createJob`,
+`readStatus`, `readBridge` and `cancelJob`.
+
+## Tests
+
+```sh
+node --test tools/harness724/preview130/bridge.test.mjs
+POSTIZ_HARNESS724_SCHEMA_ROOT=<1.3.0 checkout with node_modules> node --test tools/harness724/preview130/real.test.mjs
+```
+
+The second one uses the real session script, stdio client, gateway, owner command and page script in a
+private copy. jsdom stands in for Chrome, playback is simulated and the test user approves instead of root.
+
+## Limits
+
+- Not tried on real Instagram or in a real Chrome. The names of the controls are the ones recorded before.
+- Instagram can read or send a file from the moment it is attached, also if it is discarded afterwards.
+- An MP4 is shown only while its tab is in front. The bridge never brings a tab to the front.
+- Without `colors` a playing clip is only `MOVING`: some video moved, not proven to be this one.
+- The panel gets no picture of the preview. The owner looks at the tab in Chrome.
+- Panel backend and bridge must run as the same Mac user on the same Mac. Other processes of that user
+  can write jobs too, but every job still needs the owner's approval in Terminal.
+- PNG and MP4 only, one of each, together 5 MiB. Instagram only.

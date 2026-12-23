@@ -67,10 +67,11 @@ export async function runJob(options, job, signal) {
 
   let cleanup = { tabs: 'NONE', lease: 'NOT_REQUESTED' };
   if (session) {
-    await report.set({ state: 'CLEANING', until: null });
+    // A status that cannot be written must never keep the cleanup from running.
+    await report.set({ state: 'CLEANING', until: null }).catch(() => {});
     cleanup = await windDown({ session, profile: request.profile, ledger, leaseStatus: () => leaseStatus(lease, options.env) });
   }
-  const done = await report.finish(settle(report.status, reason, cleanup));
+  const done = await report.finish(settle(report.status, reason, cleanup)).catch(() => { say(`${job}: status.json could not be written.`); return report.status; });
   if (session) keepLedger(folder, { done: true });
   watcher?.stdin.end();
   return done;
@@ -102,7 +103,7 @@ async function recover({ directory, lease, env, mock }) {
 const result = status => say(status ? `${status.job}: ${status.outcome}${status.reason ? ' ' + status.reason : ''} (tabs ${status.cleanup.tabs}, permission ${status.cleanup.lease})` : 'This job was already taken.');
 
 export async function watch(options, signal) {
-  const { directory, mock = false } = options;
+  const { directory, mock = false } = options, broken = new Set();
   let job = null;
   const present = state => writeBridge(directory, { state, mock, job });
   await present('READY');
@@ -110,10 +111,10 @@ export async function watch(options, signal) {
   try {
     await recover(options);
     while (!signal.aborted) {
-      [job = null] = await waitingJobs(directory);
+      [job = null] = (await waitingJobs(directory)).filter(name => !broken.has(name));
       if (job) {
         await present('BUSY');
-        result(await runJob(options, job, signal));
+        await runJob(options, job, signal).then(result, error => { broken.add(job); say(`${job}: could not be taken (${error.code ?? error.message}).`); });
         job = null; await present('READY');
       } else await new Promise(done => setTimeout(done, 500));
     }
@@ -136,7 +137,7 @@ async function main(argv) {
     const { SCENARIOS } = await import('./fake-instagram.mjs');
     if (!Object.hasOwn(SCENARIOS, values.scenario)) throw new Error('Unknown scenario. See mock --list.');
     options = { directory: values.dir, mock: true, script: FAKE, app: '-', node: process.execPath, lease: [process.execPath, FAKE, 'upload-lease', 'status'], env: { H724_FAKE_SCENARIO: values.scenario },
-      time: { settle: pace, polls: 6, approval: pace * 2, tab: pace * 20, tabPoll: pace, look: values.look ? seconds * 1000 : pace * 8 } };
+      time: { settle: pace, polls: 6, approval: pace * 4, tab: pace * 20, tabPoll: pace, look: values.look ? seconds * 1000 : pace * 8 } };
     say(`Mock bridge (${values.scenario}). Nothing here reaches Harness, Chrome or Instagram.`);
   } else {
     const runtime = join(values.app, 'runtime', 'node'), node = existsSync(runtime) ? runtime : process.execPath;
@@ -146,6 +147,7 @@ async function main(argv) {
     options = { directory: values.dir, script, app: values.app, node, lease: [node, join(values.app, 'scripts', 'cli.mjs'), 'upload-lease', 'status'], time: { ...TIME, look: seconds * 1000 } };
   }
 
+  process.stdout.on('error', () => {}); // A closed Terminal window must not stop the cleanup.
   const stop = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => { if (!stop.signal.aborted) say('Stopping: discarding the preview and ending the permission. Please wait.'); stop.abort(); });
   if (mode === 'run') {
