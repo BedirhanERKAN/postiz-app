@@ -1,7 +1,7 @@
 // Version 2 of a job on the six fictional sites: the real bridge, lock and team adapters in one process, the fictional
 // session in its own. No Harness, Chrome, network or account.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, symlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runJob } from './bridge.mjs';
 import { locked, lockedDriver } from './final.mjs';
-import { CAPABILITY, permitReason, plainSupport, readSupport, supportReason, textDigest, wanted } from '../pilot/final-screen.mjs';
+import { COMPOSE, permitReason, plainSupport, readSupport, supportReason, textDigest, VERIFY, wanted } from '../pilot/final-screen.mjs';
 import { checkRequest, firstStatus, readStatus } from './ipc.mjs';
 
 const FAKE = fileURLToPath(new URL('./fake-session.mjs', import.meta.url));
@@ -66,7 +66,8 @@ for (const platform of Object.keys(posts)) {
 
 const { files: [picture], ...insta } = posts.instagram;
 for (const [scenario, reason, asked] of [['other-session', 'LEASE_OTHER_SESSION', true], ['other-target', 'APPROVAL_SCOPE', true], ['text-changed', 'TEXT_CHANGED', true], ['permit-expired', 'APPROVAL_EXPIRED', true],
-  ['no-version', 'HARNESS_VERSION', false], ['gateway-130', 'FINAL_GATEWAY_MISSING', false], ['extension-old', 'FINAL_EXTENSION_MISSING', false]]) {
+  ['no-version', 'HARNESS_VERSION', false], ['gateway-130', 'FINAL_GATEWAY_MISSING', false], ['extension-old', 'FINAL_EXTENSION_MISSING', false],
+  ['read-only-support', 'COMPOSE_GATEWAY_MISSING', false], ['compose-gateway-only', 'COMPOSE_EXTENSION_MISSING', false], ['compose-other-profile', 'COMPOSE_EXTENSION_MISSING', false], ['read-purpose', 'LEASE_PURPOSE', true]]) {
   test(`permit contract: ${scenario} gives the page neither file nor text`, async () => {
     for (const platform of ['instagram', 'youtube']) {
       const { status, count } = await run(platform, { scenario });
@@ -78,8 +79,8 @@ for (const [scenario, reason, asked] of [['other-session', 'LEASE_OTHER_SESSION'
 
 // One entry as status() of Browser Assistants builds it: `profile` repeats `browserName`, and `profiles` lists the connected ones.
 const healthy = {
-  browser: more => ({ profile: 'Test', browserName: 'Test', browserId: 'b1', connectionId: 'c1', connected: true, extensionVersion: '1.5.0', versionMatchesServer: true, capabilities: [CAPABILITY], ...more }),
-  health: more => ({ server: 'browser-assistants', version: '1.5.0', gatewayCapabilities: [CAPABILITY], profiles: ['Test'], browsers: [healthy.browser()], ...more }),
+  browser: more => ({ profile: 'Test', browserName: 'Test', browserId: 'b1', connectionId: 'c1', connected: true, extensionVersion: '1.5.0', versionMatchesServer: true, capabilities: [VERIFY, COMPOSE], ...more }),
+  health: more => ({ server: 'browser-assistants', version: '1.5.0', gatewayCapabilities: [VERIFY, COMPOSE], profiles: ['Test'], browsers: [healthy.browser()], ...more }),
 };
 
 test('support: a profile counts only if every sign names it, once, connected and in the version of the gateway', () => {
@@ -101,7 +102,45 @@ test('support: a profile counts only if every sign names it, once, connected and
     'no entries': health({ browsers: undefined }), 'an empty entry': health({ browsers: [null] }),
   })) assert.equal(reason(value), MISSING, label);
   // The way through the files and the link can only take away.
-  for (const extension of [['Test', 'Test'], ['Test', 'TEST'], [['Test']], 'Test', undefined]) assert.equal(supportReason(plainSupport({ version: '1.5.0', gateway: true, extension }), 'Test'), MISSING, JSON.stringify(extension));
+  for (const extension of [['Test', 'Test'], ['Test', 'TEST'], [['Test']], 'Test', undefined]) assert.equal(supportReason(plainSupport({ version: '1.5.0', gateway: true, extension, composeGateway: true, composeExtension: ['Test'] }), 'Test'), MISSING, JSON.stringify(extension));
+});
+
+test('reading the last screen never stands for writing up to it, nor one profile for another', () => {
+  const { browser, health } = healthy, both = [VERIFY, COMPOSE], reason = value => { const direct = supportReason(readSupport(value), 'Test'); assert.equal(supportReason(plainSupport(readSupport(value)), 'Test'), direct); return direct; };
+  const other = capabilities => browser({ profile: 'Diger', browserName: 'Diger', browserId: 'b2', capabilities });
+  const seen = (gateway, own, foreign) => reason(health({ gatewayCapabilities: gateway, profiles: ['Test', 'Diger'], browsers: [browser({ capabilities: own }), other(foreign)] }));
+  assert.equal(seen(both, both, []), null);
+  assert.equal(seen([VERIFY], [VERIFY], both), 'COMPOSE_GATEWAY_MISSING', 'read-only support as it is offered today');
+  assert.equal(seen([VERIFY], both, both), 'COMPOSE_GATEWAY_MISSING');
+  assert.equal(seen(both, [VERIFY], both), 'COMPOSE_EXTENSION_MISSING', 'the other profile can write');
+  assert.equal(seen(both, [VERIFY], [COMPOSE]), 'COMPOSE_EXTENSION_MISSING', 'one ability on each profile');
+  assert.equal(seen(both, [COMPOSE], [VERIFY]), 'FINAL_EXTENSION_MISSING');
+  assert.equal(seen([COMPOSE], both, both), 'FINAL_GATEWAY_MISSING', 'writing alone does not prove the last screen');
+  for (const word of ['compose-lease-v2', 'compose-lease', 'COMPOSE-LEASE-V1', 'upload-lease-v1']) assert.equal(seen([VERIFY, word], [VERIFY, word], []), 'COMPOSE_GATEWAY_MISSING', word);
+  // What an older bridge sends knows only the first ability.
+  assert.equal(supportReason(plainSupport({ version: '1.5.0', gateway: true, extension: ['Test'] }), 'Test'), 'COMPOSE_GATEWAY_MISSING');
+  // Nor can the question itself be asked for reading.
+  const ask = wanted({ ...insta, profile: 'Test', text, title: '', files: [] }, 'https://www.instagram.com');
+  assert.equal(ask.purpose, COMPOSE);
+  const asked = { ...ask, purpose: VERIFY };
+  assert.equal(permitReason({ state: 'pending', scope: { ...asked, requestId: 'r', session: 's' } }, asked), 'LEASE_PURPOSE');
+});
+
+// The way a real Mac takes, up to Browser Assistants itself: here a small MCP server that answers `health` and records every call.
+test('with both abilities on gateway and profile a file still stops at MEDIA_PILOT_CLOSED on a real Mac', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'h724-app-')), log = join(app, 'calls'), root = mkdtempSync(join(tmpdir(), 'h724-root-'));
+  mkdirSync(join(app, 'server')); writeFileSync(join(app, 'package.json'), '{"type":"module"}'); writeFileSync(log, '');
+  symlinkSync(fileURLToPath(new URL('../../../node_modules', import.meta.url)), join(app, 'node_modules'));
+  writeFileSync(join(app, 'server/stdio.mjs'), `import { appendFileSync } from 'node:fs';
+    import { Server } from '@modelcontextprotocol/sdk/server/index.js'; import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+    import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+    const server = new Server({ name: 'browser-assistants', version: '1.5.0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: ['health', 'new_tab', 'upload_file', 'fill', 'click'].map(name => ({ name: 'browser_' + name, inputSchema: { type: 'object' } })) }));
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => { appendFileSync(${JSON.stringify(log)}, params.name + '\\n'); return { content: [], structuredContent: ${JSON.stringify(healthy.health())} }; });
+    await server.connect(new StdioServerTransport());`);
+  const { status } = await run('instagram', { options: { mock: false, app, pilot: { root, approverUid: process.getuid() } } });
+  assert.deepEqual([status.outcome, status.reason, status.files[0].attached, status.cleanup], ['REFUSED', 'MEDIA_PILOT_CLOSED', 'NO', { tabs: 'NONE', lease: 'NOT_REQUESTED' }]);
+  assert.deepEqual([readFileSync(log, 'utf8'), readdirSync(root)], ['browser_health\n', []], 'asked what it can do, and nothing else');
 });
 
 test('support and permit: what only reads like a version or a time is none', () => {
@@ -124,7 +163,7 @@ test('permit contract: every field, both clocks and both halves count', () => {
   const good = { state: 'active', remainingMs: 1000, scope: { ...ask, requestId: 'r', session: 's' } }, change = more => ({ ...good, scope: { ...good.scope, ...more } });
   assert.equal(permitReason(good, ask, held), null);
   for (const [answer, reason] of [[null, 'APPROVAL_EXPIRED'], [{ ...good, state: 'pending' }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: 0 }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: 3600_000 }, 'APPROVAL_EXPIRED'], [{ ...good, remainingMs: undefined }, 'APPROVAL_EXPIRED'],
-    [{ state: 'active', remainingMs: 1000 }, 'LEASE_OTHER_SESSION'], [change({ session: 'x' }), 'LEASE_OTHER_SESSION'], [change({ purpose: undefined }), 'APPROVAL_SCOPE'], [change({ profile: 'Diger' }), 'APPROVAL_SCOPE'], [change({ origin: 'https://x.com' }), 'APPROVAL_SCOPE'],
+    [{ state: 'active', remainingMs: 1000 }, 'LEASE_OTHER_SESSION'], [change({ session: 'x' }), 'LEASE_OTHER_SESSION'], [change({ purpose: undefined }), 'LEASE_PURPOSE'], [change({ purpose: VERIFY }), 'LEASE_PURPOSE'], [change({ purpose: [COMPOSE] }), 'LEASE_PURPOSE'], [change({ profile: 'Diger' }), 'APPROVAL_SCOPE'], [change({ origin: 'https://x.com' }), 'APPROVAL_SCOPE'],
     [change({ account: 'baska' }), 'APPROVAL_SCOPE'], [change({ files: {} }), 'APPROVAL_SCOPE'], [change({ files: { ...ask.files, 'b.png': 'c' } }), 'APPROVAL_SCOPE'], [change({ textSha256: textDigest({ text, title: 'a' }) }), 'TEXT_CHANGED'], [change({ textSha256: undefined }), 'TEXT_CHANGED']]) {
     assert.equal(permitReason(answer, ask, held), reason, JSON.stringify(answer));
   }

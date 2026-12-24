@@ -120,7 +120,8 @@ export function lockedDriver({ request, adapter, call, report, ledger, halted, t
   };
 }
 
-// A post with a file needs the gateway's own permit for exactly this post. Both halves have to be able to give one first.
+// A post with a file needs the gateway's own permit for exactly this post. Reading the last screen and writing up to it are two
+// abilities, and both halves need both.
 async function openPermit({ request, adapter, call, report, ledger, halted, time, approval }) {
   const code = supportReason(readSupport(await call('health', {}).catch(() => null)), request.profile);
   if (code) stop(code);

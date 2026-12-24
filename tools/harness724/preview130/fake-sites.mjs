@@ -1,7 +1,7 @@
 // The fictional sites of the three teams behind one fictional session, for `bridge.mjs mock`. The adapters are the real
 // ones. A pass proves the way through panel, link, bridge, publish lock and adapter, and says nothing about a real site.
 import { randomUUID } from 'node:crypto';
-import { CAPABILITY } from '../pilot/final-screen.mjs';
+import { COMPOSE, VERIFY } from '../pilot/final-screen.mjs';
 import { adapters } from './adapters.mjs';
 import { fakeDriver as meta } from '../platforms/meta/fake-meta.mjs';
 import { fakeDriver as pro } from '../platforms/pro/fake-driver.mjs';
@@ -10,11 +10,13 @@ import { fakeDriver as video } from '../platforms/video/fake-driver.mjs';
 // One name for all sites, and what each team calls it.
 export const FINAL_SCENARIOS = { 'ok': {}, 'wrong-account': { linkedin: 'other-actor' }, 'login': { tiktok: 'logged-out' }, 'upload-unclear': {}, 'tab-stuck': {}, 'session-dies': {},
   // What the ability in ../pilot/README.md has to refuse, and Browser Assistants without it.
-  'other-session': {}, 'other-target': {}, 'text-changed': {}, 'permit-expired': {}, 'gateway-130': {}, 'extension-old': {}, 'no-version': {} };
+  'other-session': {}, 'other-target': {}, 'text-changed': {}, 'permit-expired': {}, 'gateway-130': {}, 'extension-old': {}, 'no-version': {},
+  'read-only-support': {}, 'compose-gateway-only': {}, 'compose-other-profile': {}, 'read-purpose': {} };
 
 export const fictionalHealth = (scenario, health = { browsers: [{ browserName: 'Test', versionMatchesServer: true, capabilities: [] }] }, version = scenario === 'gateway-130' ? '1.3.0' : '1.5.0') => ({ ...health, server: 'browser-assistants',
-  ...(scenario === 'no-version' ? { version: undefined } : { version }), profiles: health.browsers.map(item => item.browserName), gatewayCapabilities: scenario === 'gateway-130' ? [] : [CAPABILITY],
-  browsers: health.browsers.map(item => ({ ...item, profile: item.browserName, connected: true, extensionVersion: version, capabilities: [...item.capabilities, ...(scenario === 'extension-old' ? [] : [CAPABILITY])] })) });
+  ...(scenario === 'no-version' ? { version: undefined } : { version }), profiles: [...health.browsers.map(item => item.browserName), ...(scenario === 'compose-other-profile' ? ['Diger'] : [])], gatewayCapabilities: scenario === 'gateway-130' ? [] : scenario === 'read-only-support' ? [VERIFY] : [VERIFY, COMPOSE],
+  browsers: health.browsers.map(item => ({ ...item, profile: item.browserName, connected: true, extensionVersion: version, capabilities: [...item.capabilities, ...(scenario === 'extension-old' ? [] : ['read-only-support', 'compose-gateway-only', 'compose-other-profile'].includes(scenario) ? [VERIFY] : [VERIFY, COMPOSE])] }))
+    .concat(scenario === 'compose-other-profile' ? [{ browserName: 'Diger', profile: 'Diger', connected: true, extensionVersion: version, versionMatchesServer: true, capabilities: [COMPOSE] }] : []) });
 
 export function fakeSite({ scenario = 'ok', request, store, log = () => {}, die = () => {} }) {
   const { platform, profile, account, label } = request, named = FINAL_SCENARIOS[scenario]?.[platform] ?? scenario;
@@ -35,7 +37,7 @@ export function fakeSite({ scenario = 'ok', request, store, log = () => {}, die 
     if (is('permit-expired')) return { state: 'none', last: { reason: 'expired' } };
     const seen = status();
     if (action !== 'status' || !seen.scope) return seen;
-    return { ...seen, scope: { ...seen.scope, ...(is('other-session') ? { requestId: randomUUID(), session: 'local-baska-9f9f' } : {}), ...(is('text-changed') ? { textSha256: 'a'.repeat(64) } : {}) } };
+    return { ...seen, scope: { ...seen.scope, ...(is('other-session') ? { requestId: randomUUID(), session: 'local-baska-9f9f' } : {}), ...(is('read-purpose') ? { purpose: VERIFY } : {}), ...(is('text-changed') ? { textSha256: 'a'.repeat(64) } : {}) } };
   };
   return { tabs, pressed, status, revoke() { store?.write({ state: 'none' }); }, async call(tool, args) {
     log({ tool, tabId: args.tabId, files: args.files, value: args.value });

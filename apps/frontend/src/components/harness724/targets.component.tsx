@@ -15,7 +15,7 @@ type Job = { id: string; batch: string; due: number; platform: string; target: s
 type Choice = { on?: boolean; channel?: string; text?: string; media?: string };
 
 const names: Record<string, string> = { instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', x: 'X', youtube: 'YouTube', tiktok: 'TikTok' };
-type Support = { version: string | null; gateway: boolean | null; extension: boolean | null; reason: string | null };
+type Support = { version: string | null; gateway: boolean | null; extension: boolean | null; composeGateway: boolean | null; composeExtension: boolean | null; reason: string | null };
 const kinds: Record<string, string> = { 'image/png': 'Görsel', 'video/mp4': 'Video' };
 const states: Record<string, string> = {
   WAITING: 'Zamanını bekliyor', CLAIMED: 'Hazırlanıyor', CHECKING: 'Mac onayı bekleniyor veya tarayıcıda açılıyor',
@@ -27,7 +27,9 @@ const reasons: Record<string, string> = {
   FINAL_NOT_PERMITTED: 'Mac köprüsü son ekran pilotu kipinde başlatılmadı.', APPROVAL_NOT_GIVEN: 'Pilot Mac üzerinde zamanında onaylanmadı.', APPROVAL_SCOPE: 'Onay bu hesap, dosya ve metinle eşleşmedi.', APPROVAL_EXPIRED: 'Pilot süresi doldu.', APPROVAL_REVOKED: 'Pilot izni Mac üzerinde geri alındı.', APPROVAL_OWNER_GONE: 'Mac üzerindeki onay penceresi kapandı, iş durduruldu.', MEDIA_PILOT_CLOSED: 'Dosyalı pilot kapalı. X ve LinkedIn yalnız metinle denenebilir.', ACCOUNT_LOCKED: 'Onaylanan hesap sayfada görülmedi, içerik verilmedi.', UPLOAD_NOT_PERMITTED: 'Browser Assistants bu dosya için izin görmüyor.', LEASE_END_UNVERIFIED: 'Pilot izninin kapandığı kanıtlanamadı. Mac üzerinde pilot-owner restore çalıştırın.', PUBLISH_LOCKED: 'Yayın kilidi bir düğmeyi durdurdu.',
   IDENTITY_MISMATCH: 'Tarayıcıda başka bir hesap açık.', LOGIN_REQUIRED: 'Tarayıcıda oturum açık değil.', FINAL_UNVERIFIED: 'Son ekran veya metin kanıtlanamadı.', INTERRUPTED: 'Başlatma yarıda kesildi.',
   FINAL_SUPPORT_UNKNOWN: 'Mac tarafının son ekran desteği henüz doğrulanamadı.', HARNESS_VERSION: 'Browser Assistants sürümü okunamadı veya eklenti sürümü uyuşmuyor.',
-  FINAL_GATEWAY_MISSING: 'Browser Assistants gateway bu dosyayı tek oturuma ve süreye bağlayamıyor.', FINAL_EXTENSION_MISSING: 'Bu Chrome profilindeki eklenti son ekran desteğini bildirmiyor.',
+  FINAL_GATEWAY_MISSING: 'Browser Assistants gateway son ekranı doğrulama desteğini bildirmiyor.', FINAL_EXTENSION_MISSING: 'Bu Chrome profilindeki eklenti son ekranı doğrulama desteğini bildirmiyor.',
+  COMPOSE_GATEWAY_MISSING: 'Browser Assistants gateway dosyalı gönderi hazırlama desteğini bildirmiyor. Son ekranı doğrulamak yazma yetkisi vermez.',
+  COMPOSE_EXTENSION_MISSING: 'Bu Chrome profilindeki eklenti dosyalı gönderi hazırlama desteğini bildirmiyor. Son ekranı doğrulamak yazma yetkisi vermez.', LEASE_PURPOSE: 'İzin gönderi hazırlamak için verilmemiş.',
   LEASE_OTHER_SESSION: 'İzin başka bir oturuma ait.', TEXT_CHANGED: 'Metin onaylanandan farklı.',
   LINK_LOST: 'Mac bağlantısı koptu.', TARGET_NOT_ALLOWED: 'Mac bu hedefe izin vermiyor.', TARGET_UNCONFIRMED: 'Kanal, profil ve hesap izinli listede eşleşmiyor.', CHANNEL_UNKNOWN: 'Postiz kanalı artık etkin değil.',
   TEXT_TOO_LONG: 'Metin veya başlık sınırı aşıyor.', TITLE_REQUIRED: 'Başlık gerekli.', AUDIENCE_REQUIRED: 'Videonun çocuklara özel olup olmadığını belirtin.', MEDIA_REQUIRED: 'Medya veya metin eksik.', MEDIA_UNSUPPORTED: 'Bu platform seçilen dosyayı almıyor.',
@@ -188,7 +190,7 @@ export const TargetsComponent: FC<{ targets: FinalTarget[]; test: boolean }> = (
       <strong>Dosyalı son ekran desteği</strong>
       {[...new Set(targets.flatMap(target => target.channels.map(item => item.profile)))].map(profile => {
         const now = supportError ? undefined : support?.[profile], code = closed(profile);
-        return <span key={profile}>{profile} · Gateway: {answers(now?.gateway)} · Eklenti: {answers(now?.extension)} · Sürüm: {now?.version ?? 'bilinmiyor'} · {code ? 'Kapalı. ' + (reasons[code] ?? code) : 'Hazır.'}</span>;
+        return <span key={profile}>{profile} · Doğrulama (salt okuma): Gateway {answers(now?.gateway)}, Eklenti {answers(now?.extension)} · Hazırlama (dosya ve metin): Gateway {answers(now?.composeGateway)}, Eklenti {answers(now?.composeExtension)} · Sürüm: {now?.version ?? 'bilinmiyor'} · {code ? 'Kapalı. ' + (reasons[code] ?? code) : 'Hazır.'}</span>;
       })}
     </div>
     <div className="grid grid-cols-2 gap-[16px] mobile:grid-cols-1">

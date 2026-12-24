@@ -13,7 +13,8 @@ export type PreviewResult = {
   status: 'WAITING' | 'RUNNING' | 'VERIFIED' | 'REFUSED' | 'FAILED';
   reason?: string; imageVerified?: boolean; videoVerified?: boolean; notice?: string; finalShown?: boolean; draft?: string;
 };
-export type FinalSupport = { version: string | null; gateway: boolean | null; extension: boolean | null; reason: string | null };
+// Reading the last screen, and the separate ability to write up to it. The first never stands for the second.
+export type FinalSupport = { version: string | null; gateway: boolean | null; extension: boolean | null; composeGateway: boolean | null; composeExtension: boolean | null; reason: string | null };
 // Colours that the owner's own page saw in the chosen clip. Harness has to see each of them in the playing preview.
 type PreviewFile = Choice & { colors?: string[] };
 export type PreviewJob = { org: string; operator: string; integration: string; platform: string; profile: string; account: string; files: PreviewFile[];
@@ -198,14 +199,17 @@ export function previews(file: string, directory: string, test: boolean, now = (
   // that is there now. On a real Mac it stays closed even then: opening it is a decision of its own.
   async function support(profile: string): Promise<FinalSupport> {
     const value = await readShared(join(directory, 'bridge.json')), { running, mock } = await bridge();
-    const final = value?.final as { pilot?: unknown; version?: unknown; gateway?: unknown; extension?: unknown; at?: unknown } | undefined;
+    const final = value?.final as { pilot?: unknown; version?: unknown; gateway?: unknown; extension?: unknown; composeGateway?: unknown; composeExtension?: unknown; at?: unknown } | undefined;
     const known = running && mock === test && Boolean(final) && age(final!.at, now()) <= supportMs;
     const version = known && typeof final!.version === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(final!.version) ? final!.version : null;
     const gateway = known ? final!.gateway === true : null;
-    const extension = known ? Array.isArray(final!.extension) && final!.extension.filter(name => name === profile).length === 1 : null;
+    const once = (list: unknown) => known ? Array.isArray(list) && list.filter(name => name === profile).length === 1 : null;
+    const extension = once(final?.extension), composeExtension = once(final?.composeExtension);
+    const composeGateway = known ? final!.composeGateway === true : null;
     const reason = !running ? 'BRIDGE_NOT_RUNNING' : mock !== test ? 'BRIDGE_MODE' : !known ? 'FINAL_SUPPORT_UNKNOWN' : final!.pilot !== true ? 'FINAL_NOT_PERMITTED'
-      : !version ? 'HARNESS_VERSION' : !gateway ? 'FINAL_GATEWAY_MISSING' : !extension ? 'FINAL_EXTENSION_MISSING' : !test ? 'MEDIA_PILOT_CLOSED' : null;
-    return { version, gateway, extension, reason };
+      : !version ? 'HARNESS_VERSION' : !gateway ? 'FINAL_GATEWAY_MISSING' : !extension ? 'FINAL_EXTENSION_MISSING'
+      : !composeGateway ? 'COMPOSE_GATEWAY_MISSING' : !composeExtension ? 'COMPOSE_EXTENSION_MISSING' : !test ? 'MEDIA_PILOT_CLOSED' : null;
+    return { version, gateway, extension, composeGateway, composeExtension, reason };
   }
   const visible = ({ id, result }: Run) => {
     const { status, reason, imageVerified, videoVerified, notice, finalShown, draft } = JSON.parse(result) as PreviewResult;

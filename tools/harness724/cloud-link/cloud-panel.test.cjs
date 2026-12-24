@@ -304,8 +304,10 @@ test('launches: what a target cannot take is said before anything is sent', asyn
 
 const transfers = () => requests.filter(route => route.startsWith('POST'));
 test('launches support: without a Mac, a version, the gateway or the extension no file leaves the browser, and the page says why', async () => {
-  for (const [scenario, expected] of [[null, ['Gateway: doğrulanamadı', 'Eklenti: doğrulanamadı', 'Mac bağlı değil']], ['no-version', ['Gateway: yok', 'Sürüm: bilinmiyor', 'sürümü okunamadı']],
-    ['gateway-130', ['Gateway: yok', 'Eklenti: yok', 'Sürüm: 1.3.0', 'tek oturuma ve süreye bağlayamıyor']], ['extension-old', ['Gateway: var', 'Eklenti: yok', 'eklenti son ekran desteğini bildirmiyor']]]) {
+  for (const [scenario, expected] of [[null, ['Gateway doğrulanamadı', 'Eklenti doğrulanamadı', 'Mac bağlı değil']], ['no-version', ['Gateway yok', 'Sürüm: bilinmiyor', 'sürümü okunamadı']],
+    ['gateway-130', ['Gateway yok', 'Eklenti yok', 'Sürüm: 1.3.0', 'gateway son ekranı doğrulama desteğini bildirmiyor']], ['extension-old', ['Gateway var', 'Eklenti yok', 'eklenti son ekranı doğrulama desteğini bildirmiyor']],
+    ['read-only-support', ['(salt okuma): Gateway var, Eklenti var', '(dosya ve metin): Gateway yok, Eklenti yok', 'yazma yetkisi vermez']],
+    ['compose-other-profile', ['(dosya ve metin): Gateway var, Eklenti yok', 'eklenti dosyalı gönderi hazırlama desteğini bildirmiyor']]]) {
     if (scenario) await connect(scenario);
     await fillLaunches(['Instagram', 'X']);
     const note = () => box.querySelector('[aria-label="Dosya desteği"]').textContent;

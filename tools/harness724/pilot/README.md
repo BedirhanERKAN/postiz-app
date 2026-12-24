@@ -74,36 +74,43 @@ real 1.3.0 gateway: after the owner's process was killed and the pilot's time wa
 
 Our side cannot close this gap: whatever it checks, another session does not ask it.
 
-**The smallest official ability that would do**, as a change of Browser Assistants by its own project and with its own release: a second purpose of the existing lease, for example
-`final-screen-v1`, announced as a capability by gateway and extension.
+**The smallest official ability that would do**, as a change of Browser Assistants by its own project and with its own release: a second purpose of the existing lease for
+preparing a post. We call it `compose-lease-v1` here. **That name and contract are our proposal**; no Browser Assistants is known to have it, and nothing here assumes it.
+
+It is not `final-screen-v1`. That one only reads and checks the last screen. It allows no file, no text and no press, so Postiz never takes it for a permission and never asks for a
+permit with it.
 
 1. The approved scope also has `purpose` and the SHA-256 of the text and title. Approval by root, secret, 10 minutes, one use for each file and every way it ends stay as they are.
 2. The site list has the five other origins, each with its own proof of the signed-in account, like `profileUrl` for Instagram.
 3. For this purpose alone, the session may also `fill` a value with the approved digest, press names from a fixed Next list and open addresses of the approved site. Publishing,
    scheduling and saving stay refused by the gateway **and** by the page script. Sessions without this purpose stay preview only.
 
-Then the pilot asks for that lease, changes no `policy.json`, and media can open once the bridge sees the capability. Points 1 and 2 alone would close the gap for the upload. Point 3 is
+Then the pilot asks for that lease, changes no `policy.json`, and media could be opened, by a decision of its own, once the bridge sees both abilities. Points 1 and 2 alone would close the gap for the upload. Point 3 is
 needed because a session that asked for a lease may otherwise neither type nor go on.
 
 ### What Postiz already checks
 
 `final-screen.mjs` holds Postiz's side, tested against a fictional session. It opens nothing: on a real Mac a file stays refused with `MEDIA_PILOT_CLOSED` even if every check passes.
 
-- **Support, gateway and extension apart.** `browser_health` has to report a version after 1.3.x, `final-screen-v1` in `gatewayCapabilities`, and the same word in the `capabilities` of
-  the extension of this very Chrome profile. That entry has to have the same `profile` and `browserName`, `connected: true`, `versionMatchesServer: true` and the gateway's own
+- **Support, gateway and extension apart.** `browser_health` has to report a version after 1.3.x and both words, `final-screen-v1` for reading the last screen and
+  `compose-lease-v1` for writing up to it, in `gatewayCapabilities` and again in the `capabilities` of the extension of this very Chrome profile. Each of the four is asked and shown on its
+  own; one never stands for another, nor one profile for another. That entry has to have the same `profile` and `browserName`, `connected: true`, `versionMatchesServer: true` and the gateway's own
   `extensionVersion`, and its name has to be in `profiles` once. A second entry that could be meant, also in another spelling, counts as none. Versions have to be text and times numbers. The bridge asks at its start, every five minutes and before each job with a file. The link passes on the version
   and yes or no, for listed profiles only. A missing, old or unreadable answer counts as no.
-- **Before a file leaves the browser** `/launches` shows both answers, the version and the reason, and offers no start for a post with a file. The server refuses the bytes, the plan and
+- **Before a file leaves the browser** `/launches` shows all four answers, the version and the reason, and offers no start for a post with a file. The server refuses the bytes, the plan and
   the start of a waiting job by itself.
-- **The permit.** `upload_lease` with `request` gets `purpose`, `profile`, `origin`, `account`, `minutes`, `files` (name to SHA-256) and `textSha256`, the SHA-256 of
+- **The permit.** `upload_lease` with `request` gets `purpose` (always `compose-lease-v1`), `profile`, `origin`, `account`, `minutes`, `files` (name to SHA-256) and `textSha256`, the SHA-256 of
   `JSON.stringify([text, title])`. `request` and `status` have to answer with the same fields in `scope`, plus `requestId` and `session`; `status` also with `state` and `remainingMs`. It is
   read again before the file and before every text.
 
 | Difference | Reason, with nothing given to the page |
 | --- | --- |
-| No readable version, no gateway support, no extension support | `HARNESS_VERSION`, `FINAL_GATEWAY_MISSING`, `FINAL_EXTENSION_MISSING` |
+| No readable version | `HARNESS_VERSION` |
+| The last screen cannot be read: gateway, extension | `FINAL_GATEWAY_MISSING`, `FINAL_EXTENSION_MISSING` |
+| Nothing may be prepared, for example with read-only support alone: gateway, extension | `COMPOSE_GATEWAY_MISSING`, `COMPOSE_EXTENSION_MISSING` |
+| A permit for reading or for anything else than preparing | `LEASE_PURPOSE` |
 | Another request or session | `LEASE_OTHER_SESSION` |
-| Another profile, site, account, purpose or file | `APPROVAL_SCOPE` |
+| Another profile, site, account or file | `APPROVAL_SCOPE` |
 | Another text or title | `TEXT_CHANGED` |
 | Ended, over ten minutes or without a time | `APPROVAL_EXPIRED` |
 
